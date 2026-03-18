@@ -1,6 +1,6 @@
-### NPC Host Adapter
+### Local Host Adapter
 
-Maps world/player inputs into `CoreInput` and converts `CoreOutput` into an `NPCDecision` DTO for gameplay loops.
+Compatibility wrapper for the local host adapter.
 
-* Tools: `npc_action` local action performer
+* Tools: `local_action` local action performer
 * Runtime: `python -m jl_platform.cli.main doctor`

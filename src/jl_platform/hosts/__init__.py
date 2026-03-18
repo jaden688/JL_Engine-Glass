@@ -1,3 +1,3 @@
-from jl_platform.hosts.npc.mapper import NPCHostAdapter
+from jl_platform.hosts.local.mapper import LocalHostAdapter
 
-__all__ = ["NPCHostAdapter"]
+__all__ = ["LocalHostAdapter"]

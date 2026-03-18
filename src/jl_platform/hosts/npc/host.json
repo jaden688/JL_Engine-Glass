@@ -1,6 +1,6 @@
 {
-  "name": "npc",
-  "description": "Game NPC host adapter using JL Platform core.",
+  "name": "my-computer",
+  "description": "Legacy compatibility host adapter using JL Platform core.",
   "privacy_mode": "local",
-  "tools": ["npc_action"]
+  "tools": ["local_action"]
 }
