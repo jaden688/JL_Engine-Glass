@@ -177,8 +177,11 @@ class Tray : ApplicationContext
         if (code == RestartCode) { StartEngine(); return; }
         string last; lock (tail) last = string.Join("\n", tail.ToArray());
         icon.Visible = false;
-        MessageBox.Show("The engine stopped on its own.\n\n" + last + "\n\nFull log: " + Program.LogFile,
-            "JL Engine", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        if (MessageBox.Show("The engine stopped on its own.\n\n" + last + "\n\nFull log: " + Program.LogFile,
+            "JL Engine", MessageBoxButtons.RetryCancel, MessageBoxIcon.Error) == DialogResult.Retry)
+        {
+            icon.Visible = true; port = 0; StartEngine(); return;
+        }
         ExitThread();
     }
 

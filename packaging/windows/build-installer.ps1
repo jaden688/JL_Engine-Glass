@@ -64,17 +64,28 @@ $env:JULIA_CONDAPKG_BACKEND = 'Null'
 $env:JULIA_PYTHONCALL_EXE = $py
 $env:PYTHONNOUSERSITE = '1'
 & "$stage\runtime\bin\julia.exe" --startup-file=no "--project=$stage" -e 'using Pkg; Pkg.instantiate(); using JLEngine; println(\"engine loads\")'; Check 'Julia packages'
-# The engine's own cache is tied to this folder; the installer makes a fresh one in place.
-Get-ChildItem "$stage\depot\compiled\*\JLEngine" | Remove-Item -Recurse -Force
-# Some packages carry Linux-style links in here that Windows can't read.
+# These two remember the folder they were compiled in, so they must never ship compiled.
+# The installer compiles them again on the person's own PC.
+function Remove-TiedCaches($root) { Get-ChildItem "$root\depot\compiled\*" -Directory | Get-ChildItem -Directory |
+    Where-Object { $_.Name -in 'JLEngine', 'PythonCall' } | Remove-Item -Recurse -Force }
+Remove-TiedCaches $stage
 Get-ChildItem "$stage\depot\packages\*\*" -Directory | Get-ChildItem -Directory -Force |
-    Where-Object { $_.Name -in 'test', 'docs', '.github', 'benchmark', 'benchmarks' } | Remove-Item -Recurse -Force
+    Where-Object { $_.Name -in 'docs', '.github', 'benchmark', 'benchmarks' } | Remove-Item -Recurse -Force
 foreach ($junk in 'registries', 'logs', 'clones') { if (Test-Path "$stage\depot\$junk") { Remove-Item "$stage\depot\$junk" -Recurse -Force } }
 
 Step 'JL Engine.exe'
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$PSScriptRoot\jl-engine.ico" "/out:$stage\JL Engine.exe" `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "$PSScriptRoot\Launcher.cs"; Check 'Launcher'
+
+Step 'Does it still work when this build folder is gone?'
+$moved = "$dist\moved check"
+if (Test-Path $moved) { Remove-Item $moved -Recurse -Force }
+Move-Item $stage $moved
+$try = Start-Process "$moved\JL Engine.exe" -ArgumentList '--prepare' -Wait -PassThru
+if ($try.ExitCode) { Get-Content "$env:LOCALAPPDATA\JL Engine\engine.log" -TotalCount 12; throw 'It only works in the folder it was built in.' }
+Remove-TiedCaches $moved
+Move-Item $moved $stage
 
 Step 'Installer'
 $n = [regex]::Matches($Version, '\d+') | ForEach-Object Value

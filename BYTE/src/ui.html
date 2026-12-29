@@ -878,7 +878,7 @@ button,select,input,textarea{font-family:var(--sans)}
 :root{transition:--agent 1.1s var(--glide)}
 html{background:#07080f}
 body{background:transparent;padding:12px;gap:12px}
-#wave-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+#wave-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-2;pointer-events:none}
 body.no-waves{background:radial-gradient(90% 80% at 15% 100%,color-mix(in srgb,var(--agent) 34%,transparent),transparent 70%),#0a0c15}
 select option,select optgroup,#topbar select option,#topbar optgroup,#agent-select option{background:var(--solid)!important;color:var(--ink)}
 
@@ -2027,7 +2027,7 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
           <option value="orbs">Orbs</option>
           <option value="nebula">Nebula</option>
           <option value="particles">Particles</option>
-          <option value="pulse">Pulse</option>
+          <option value="pulse">Waves with pulse</option>
           <option value="off">Off</option>
         </select>
       </div>
@@ -5475,40 +5475,19 @@ function _applyTokens(d){
     }
   }
 
-  // Pulse mode: concentric rings expanding from center orb positions
-  function drawPulse(orbs, speedMult, intensityScale){
-    for(const o of orbs){
-      const px = o.x * W;
-      const py = o.y * H;
-      const [r,g,b] = o.cr;
-      for(let k=0;k<3;k++){
-        const phase = ((t * speedMult * 0.5 + k*120) % 360) / 360;
-        const radius = phase * Math.max(W,H) * 0.5;
-        const alpha = (1 - phase) * o.a * intensityScale;
-        if(alpha<0.005) continue;
-        ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(px,py,radius,0,Math.PI*2); ctx.stroke();
-      }
-    }
-  }
-
   function draw(){
-    if(apConfig.style==='waves'){ctx.clearRect(0,0,W,H);requestAnimationFrame(draw);return;}
+    if(apConfig.style==='waves'||apConfig.style==='pulse'){ctx.clearRect(0,0,W,H);requestAnimationFrame(draw);return;}
     t++;
     const speedMult = SPEED_MULT[apConfig.speed] || 0.4;
     const intensityScale = apConfig.intensity / 5;
     const style = apConfig.style;
 
     ctx.clearRect(0,0,W,H);
-    ctx.fillStyle = '#1b1f26'; ctx.fillRect(0,0,W,H);
-
     if(style !== 'off'){
       const orbs = buildOrbs();
       if(style==='orbs')      drawOrbs(orbs, speedMult, intensityScale);
       else if(style==='nebula')  drawNebula(orbs, speedMult, intensityScale);
       else if(style==='particles') drawParticles(intensityScale, speedMult);
-      else if(style==='pulse')   drawPulse(orbs, speedMult, intensityScale);
     }
 
     if(apConfig.scanlines){
@@ -5617,7 +5596,7 @@ function auraColour(css,el){
     gl=cv.getContext('webgl',{antialias:false,alpha:false});
     if(!gl||gl.isContextLost()){lostAt=performance.now();document.body.classList.add('no-waves');return;}
     const FS=`precision highp float;
-uniform vec2 R,O;uniform float T,H,K,Q,W;uniform vec3 A,B;
+uniform vec2 R,O;uniform float T,H,K,Q,W,P;uniform vec3 A,B;
 vec3 hue(vec3 c,float a){const vec3 k=vec3(.57735);float s=sin(a),q=cos(a);return c*q+cross(k,c)*s+k*dot(k,c)*(1.-q);}
 float field(vec2 p){
   float a=.62+H*.5;
@@ -5632,6 +5611,14 @@ void main(){
   float d=length((uv-O)*vec2(R.x/R.y,1.)),ring=W*2.6;
   float edge=exp(-pow((d-ring)*7.,2.))*(1.-W);
   p+=normalize(uv-O+1e-4)*edge*.35;
+  float beat=0.,push=0.;
+  if(P>0.)for(int i=0;i<3;i++){
+    float a=fract(T*.2+float(i)/3.),x=d-a*2.4,f=pow(1.-a,1.15)*smoothstep(0.,.05,a);
+    beat+=(x>0.?exp(-x*34.):exp(x*5.5))*f;            // sharp in front, glowing behind
+    push+=exp(-pow(x*8.,2.))*f;
+  }
+  beat*=P*(.8+.9*K);
+  p+=normalize(uv-O+1e-4)*push*P*.5;
   float e=.012,v=field(p),vx=field(p+vec2(e,0.))-v,vy=field(p+vec2(0.,e))-v;
   vec3 n=normalize(vec3(-vx/e*.55,-vy/e*.55,1.));
   vec3 L=normalize(vec3(-.45,.75,.62));
@@ -5640,7 +5627,7 @@ void main(){
   vec3 lo=hue(C,-.95)*.15+vec3(.014,.014,.035),mid=mix(hue(C,-.7),C,.42)*.62,hi=mix(C,vec3(1.),.18);
   vec3 col=mix(lo,mid,smoothstep(.08,.72,v));
   col=mix(col,hi,smoothstep(.72,1.,v)*(.42+.22*H+.30*K));
-  col*=.42+.85*dif;col+=spec*(.20+.35*K)*mix(C,vec3(1.),.55);col+=edge*B*.9;
+  col*=.42+.85*dif;col+=spec*(.20+.35*K)*mix(C,vec3(1.),.55);col+=edge*B*.9;col=mix(col,col*1.25+mix(B,vec3(1.),.22)*.62,min(1.,beat));
   col*=1.-.38*pow(length(uv-.5)*1.25,2.);
   col+=(hash(gl_FragCoord.xy+T)-.5)*.018;
   gl_FragColor=vec4(col,1.);
@@ -5650,7 +5637,7 @@ void main(){
       prog=gl.createProgram();gl.attachShader(prog,mk(gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'));gl.attachShader(prog,mk(gl.FRAGMENT_SHADER,FS));gl.linkProgram(prog);gl.useProgram(prog);
       gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
       const a=gl.getAttribLocation(prog,'p');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
-      for(const u of ['R','O','T','H','K','Q','W','A','B'])loc[u]=gl.getUniformLocation(prog,u);
+      for(const u of ['R','O','T','H','K','Q','W','P','A','B'])loc[u]=gl.getUniformLocation(prog,u);
       gl.viewport(0,0,cv.width,cv.height);lostAt=0;document.body.classList.remove('no-waves');
     }catch(e){console.warn('Waves need WebGL:',e);prog=null;document.body.classList.add('no-waves');}
   }
@@ -5693,13 +5680,14 @@ void main(){
     t+=dt*speed*(still.matches?0:(.55+.9*Aura.heat+1.1*Aura.kick));
     voice();
     if(lostAt&&now-lostAt>2500)relight();
-    const on=prog&&apConfig.style==='waves';cv.style.display=on?'block':'none';
+    const on=prog&&apConfig.style!=='off';cv.style.display=on?'block':'none';
     if(!on)return;
     const s=.6,w=Math.round(innerWidth*s),h=Math.round(innerHeight*s);
     if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h);}
+    if(!isFinite(Aura.ox+Aura.oy)){Aura.ox=.2;Aura.oy=.8;}
     const g=apConfig.intensity/5;
     gl.uniform2f(loc.R,w,h);gl.uniform2f(loc.O,Aura.ox,Aura.oy);gl.uniform1f(loc.T,t);gl.uniform1f(loc.H,Aura.heat*g);
-    gl.uniform1f(loc.K,Math.min(1,Aura.kick)*g);gl.uniform1f(loc.Q,Aura.think);gl.uniform1f(loc.W,Aura.wash);
+    gl.uniform1f(loc.K,Math.min(1,Aura.kick)*g);gl.uniform1f(loc.Q,Aura.think);gl.uniform1f(loc.W,Aura.wash);gl.uniform1f(loc.P,apConfig.style==='pulse'?g:0);
     gl.uniform3fv(loc.A,Aura.from);gl.uniform3fv(loc.B,Aura.to);
     gl.drawArrays(gl.TRIANGLES,0,3);
   }
