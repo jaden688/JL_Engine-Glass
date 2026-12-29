@@ -272,7 +272,7 @@ Run `JL-Engine-Setup-<version>.exe`. It brings its own Julia and Python, needs n
 - The engine lives in the tray by the clock. Right-click it to reopen the window, read the log or shut down.
 - Chats, browser logins and forged tools are kept in `%LOCALAPPDATA%\JL Engine`, so updates don't touch them.
 
-To build it yourself: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0-beta.1`
+To build it yourself: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0-beta.2`
 
 ## Run from source
 
