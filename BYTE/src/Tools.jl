@@ -341,37 +341,16 @@ end
 
 # --- File I/O ---
 
-# Resolve ordinary file-tool paths inside the Webula active project.
-# This guards read/write/list; arbitrary shell execution is separate.
+# The whole computer is the agent's home: absolute paths and ~ go anywhere,
+# a relative path lands in the active project.
 function _tool_workspace_file(path::AbstractString)
-    home = strip(get(ENV, "SPARKBYTE_ACTIVE_PROJECT_ROOT", ""))
-    isempty(home) && return String(path)
-    base = realpath(home)
-    given = replace(strip(String(path)), '\\' => '/')
-    given == "." && return base
+    given = String(strip(path))
     isempty(given) && error("File path required")
-    if isabspath(given)
-        full = normpath(String(strip(path)))
-        prefix = base * string(Base.Filesystem.path_separator)
-        lowercase(full) == lowercase(base) && return base
-        startswith(lowercase(full), lowercase(prefix)) ||
-            error("That path is outside the selected project, which is $base. Use a path inside it, or have the user switch projects.")
-        given = replace(last(full, length(full) - length(prefix)), '\\' => '/')
-    end
-    occursin(r"^[A-Za-z]:", given) && error("Drive-qualified paths are not allowed")
-    pieces = split(given, '/')
-    any(p -> p in ("", ".."), pieces) && error("Parent traversal is not allowed")
-    target = normpath(joinpath(base, pieces...))
-    startswith(lowercase(target), lowercase(base * string(Base.Filesystem.path_separator))) ||
-        error("Path outside selected project")
-    cursor = base
-    for part in pieces
-        cursor = joinpath(cursor,part)
-        islink(cursor) && error("Symlinks are not allowed for project tools")
-    end
-    return target
+    startswith(given, "~") && (given = joinpath(homedir(), lstrip(given[2:end], ['/', '\\'])))
+    isabspath(given) && return normpath(given)
+    home = strip(get(ENV, "SPARKBYTE_ACTIVE_PROJECT_ROOT", ""))
+    return normpath(joinpath(isempty(home) ? pwd() : home, given))
 end
-
 
 function tool_read_file(args)
     path = _get_arg(args, "path", ["file", "filepath", "filename", "name"])
@@ -421,7 +400,7 @@ function tool_write_file(args)
     if isempty(path)
         return Dict("error" => "Missing required argument: 'path'")
     end
-    blocked, reason = _agent_write_guard(path)
+    blocked, reason = _agent_write_guard(_tool_workspace_file(path))
     blocked && return Dict("error" => "🔒 PROTECTED: $reason")
     try
         full = _tool_workspace_file(path)

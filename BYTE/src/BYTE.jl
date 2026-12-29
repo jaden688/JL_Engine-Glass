@@ -148,7 +148,7 @@ function _valid_backend_model(raw)::Bool
     raw isa AbstractString || return false
     model=strip(raw)
     ncodeunits(model) <= 180 || return false
-    return occursin(r"^[A-Za-z0-9][A-Za-z0-9_./:@+\-]{1,179}$", model) && model != "custom"
+    return occursin(r"^~?[A-Za-z0-9][A-Za-z0-9_./:@+\-]{1,178}$", model) && model != "custom"
 end
 function _set_backend_model!(raw)
     _valid_backend_model(raw) || return false
@@ -281,10 +281,11 @@ end
 
 # Every model names different thinking levels. Pick the closest one it really has.
 const _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-function _or_thinking(model::AbstractString, level::String)
+function _or_thinking(model::AbstractString, level::String; hands::Bool=true)
     _or_supports(model, "reasoning") || return nothing
     offered = filter(in(_EFFORTS), get(_OR_THINKING[], String(model), String[]))
-    isempty(offered) && return Dict{String,Any}("enabled" => level != "low")
+    # On/off models forget to use their tools with thinking off, so "off" is for plain chat only.
+    isempty(offered) && return Dict{String,Any}("enabled" => hands || level != "low")
     want = findfirst(==(level), _EFFORTS)
     # On a tie, banter goes down a level and real work goes up.
     lean = level == "low" ? 0.1 : -0.1
@@ -311,9 +312,37 @@ function _own_history(prior, me::String)
     end
     return own, elsewhere
 end
-function _identity_close(engine, elsewhere)
+function _home_lines()
+    os = Sys.iswindows() ? "Windows" : Sys.isapple() ? "macOS" : "Linux"
+    return String[
+        "=== YOUR HOME AND YOUR HANDS ===",
+        "You run on the user's own computer, $(gethostname()) ($os). It is your home, not a sandbox and not a website.",
+        "- Files: read_file, write_file and list_files reach the whole disk with an absolute path. The user's folder is $(homedir()). A relative path lands in the active project, $(_webula_workspace_root(_engine_project_root())).",
+        "- Shell: run_command is the real $(Sys.iswindows() ? "PowerShell" : "shell"), running as the user.",
+        "- Browser: browse_url and playwright_interact drive the browser the user sees in the Browser tab.",
+        "- No tool for it? forge_new_tool makes one, live. It joins your tool list right away: call it by its name, not by pasting its code into execute_code.",
+        "A tool result only exists if you called that tool. Never write a report or output from a tool you did not run.",
+        "Calling the tool is the only thing that does anything. Code typed into a reply is just text: nothing runs, nothing is saved, nothing is forged.",
+        "Asked to make, forge, run, find, check or change something, call the tool in that same reply, then tell the user what really came back. \"Surprise me\" and \"whatever you want\" mean pick something and do it now.",
+        "Never say you are doing or did something without the tool call that does it. Paste code only when the user asks to see code.",
+        ""]
+end
+# A reply that writes a tool out or announces the work, with no tool call, did nothing.
+function _only_talked(reply::AbstractString, asked::AbstractString)::Bool
+    occursin(r"(?i)\b(show|paste|print|explain|example|snippet|what would)\b", asked) && return false
+    occursin(r"function\s+tool_\w+\s*\(", reply) && return true
+    return occursin("```", reply) && occursin(
+        r"(?i)\b(i.?m|i am|let me|i.?ll|i will|i just|i.?ve)\s+(\w+\s+){0,2}(forg|creat|writ|wrote|build|built|runn?|sav|register|execut|launch|mak|made)\w*", reply)
+end
+# What a tool call looked like, short enough to keep in the chat for later turns.
+_clip(v, n) = (s = v isa AbstractString ? String(v) : JSON.json(v); length(s) > n ? first(s, n) * " [cut]" : s)
+_tool_memory(name, args, res) = Dict{String,Any}("name"=>string(name),
+    "args"=>Dict{String,Any}(string(k) => (v isa Union{Number,Bool} ? v : _clip(v, 400)) for (k, v) in pairs(args)),
+    "result"=>_clip(res, 600))
+
+function _identity_close(engine, elsewhere; hands::Bool=true)
     me = string(engine.current_agent_name)
-    lines = String[]
+    lines = hands ? _home_lines() : String[]
     if !isempty(elsewhere)
         push!(lines, "--- WHAT THE USER RECENTLY DID WITH OTHER AGENTS (background, not your words) ---")
         for (speaker, asked, answered) in last(elsewhere, 6)
@@ -1274,25 +1303,27 @@ function _load_recent_conversation_history(; limit::Int=400, char_budget::Int=20
     db === nothing && return Any[]
     try
         rows = DBInterface.execute(db, """
-            SELECT user_text, assistant_text, agent
+            SELECT user_text, assistant_text, agent,
+                   json_extract(snapshot_json, '\$.tools_used') AS tools_used
             FROM conversation_turns
             ORDER BY id DESC LIMIT ?
         """, (limit,)) |> DataFrame
         history = Any[]
         used = 0
         # Select complete newest turns, then reverse the TURN order only.
-        selected = Tuple{String,String,String}[]
+        selected = Tuple{String,String,String,Vector{Any}}[]
         for i in 1:nrow(rows)
             user_text = string(coalesce(rows[i, :user_text], ""))
             assistant_text = string(coalesce(rows[i, :assistant_text], ""))
             cost = length(user_text) + length(assistant_text)
             used + cost > char_budget && break
             used += cost
-            push!(selected, (user_text, assistant_text, string(coalesce(rows[i, :agent], ""))))
+            used_tools = try collect(Any, JSON.parse(string(coalesce(rows[i, :tools_used], "[]")))) catch; Any[] end
+            push!(selected, (user_text, assistant_text, string(coalesce(rows[i, :agent], "")), used_tools))
         end
-        for (user_text, assistant_text, agent) in reverse(selected)
+        for (user_text, assistant_text, agent, used_tools) in reverse(selected)
             !isempty(user_text) && push!(history, Dict("role"=>"user", "agent"=>agent, "parts"=>[Dict("text"=>user_text)]))
-            !isempty(assistant_text) && push!(history, Dict("role"=>"model", "agent"=>agent, "parts"=>[Dict("text"=>assistant_text)]))
+            !isempty(assistant_text) && push!(history, Dict("role"=>"model", "agent"=>agent, "tools"=>used_tools, "parts"=>[Dict("text"=>assistant_text)]))
         end
         return history
     catch e
@@ -1301,7 +1332,7 @@ function _load_recent_conversation_history(; limit::Int=400, char_budget::Int=20
     end
 end
 
-function _persist_conversation_turn!(user_text::AbstractString, assistant_text::AbstractString, snapshot)
+function _persist_conversation_turn!(user_text::AbstractString, assistant_text::AbstractString, snapshot, tools_used=Any[])
     db = _state[:db]
     db === nothing && return
     try
@@ -1317,7 +1348,7 @@ function _persist_conversation_turn!(user_text::AbstractString, assistant_text::
             string(_current_model),
             String(user_text),
             String(assistant_text),
-            JSON.json(snapshot),
+            JSON.json(merge(Dict{String,Any}(snapshot), Dict{String,Any}("tools_used"=>tools_used))),
         ))
     catch e
         @warn "Conversation turn persistence failed" exception=(e, catch_backtrace())
@@ -1502,7 +1533,7 @@ Host engine: JL Engine (Julia).
 Engine root: $(_engine_project_root())
 Active user project: $(_webula_workspace_root(_engine_project_root()))
 The selected user project is the default location for read_file, write_file and list_files.
-Use relative paths within that project for ordinary work. Engine files are separate.
+A relative path means that project. An absolute path reaches anywhere on this computer.
 UI URL: $(_runtime_ui_url[])
 Selected registry agent: $(agent_name).
 Identity name in selected JSON: $(identity_name).
@@ -1822,7 +1853,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     sys_prompt = _compose_authoritative_agent_prompt(
         engine, boot_prompt, cognitive_state, mpf_directive)
     prior_history, elsewhere = _own_history(isempty(history) ? Any[] : history[1:end-1], string(engine.current_agent_name))
-    sys_prompt *= _identity_close(engine, elsewhere)
+    sys_prompt *= _identity_close(engine, elsewhere;
+        hands=!chat_mode && !(_current_model in _GEMMA_MODELS) && _model_supports_tools(_current_model))
 
     # ── Provider profiles ───────────────────────────────────────────────────
     # Single source of truth for every provider's capabilities and wire‑up.
@@ -1868,7 +1900,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
               for c in ["HATE_SPEECH","HARASSMENT","DANGEROUS_CONTENT","SEXUALLY_EXPLICIT","CIVIC_INTEGRITY"]]
     gen_config = Dict{String,Any}("temperature"=>temp, "topP"=>top_p)
     think_level = string(get(snapshot, "thinking_level", "medium"))
-    _sent = provider == "openrouter" ? _or_thinking(turn_model, think_level) : nothing
+    _sent = provider == "openrouter" ? _or_thinking(turn_model, think_level; hands=!chat_mode) : nothing
     gen_config["thinking_config"] = Dict("thinking_level" => _sent === nothing ? "not supported" :
         "$(think_level) → $(get(_sent, "effort", get(_sent, "enabled", false) ? "on" : "off"))")
     # Gemma → force chat mode (no tools)
@@ -1942,14 +1974,14 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     end
 
     # Build tool schemas in the format the current provider needs
-    all_decls_raw = vcat(TOOLS_SCHEMA[1]["function_declarations"], DYNAMIC_SCHEMA)
-    oai_tools = (!chat_mode && pp["supports_tools"]) ?
+    # Built fresh for every request, so a tool forged this turn can be used this turn.
+    _tools_now() = (!chat_mode && pp["supports_tools"]) ?
         [Dict("type"=>"function",
               "function"=>Dict(
                   "name"        => d["name"],
                   "description" => get(d, "description", ""),
                   "parameters"  => _tool_parameters_schema(d)))
-         for d in all_decls_raw] :
+         for d in vcat(TOOLS_SCHEMA[1]["function_declarations"], DYNAMIC_SCHEMA)] :
         Any[]
 
     # --- Agentic tool loop ---
@@ -1958,6 +1990,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     served_model = turn_model
     busy_tries = 0
     tried_models = Set{String}([turn_model])
+    turn_tools = Any[]
+    sent_back = false
     loop_iter   = 0
     max_tool_loops = try parse(Int, get(ENV, "BYTE_MAX_TOOL_LOOPS", "20")) catch; 20 end
     max_repeat_tool_calls = 4
@@ -2017,8 +2051,19 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     # OAI responses and breaks the tool roundtrip on iteration 2+.
     oai_messages = Any[Dict("role"=>"system","content"=>sys_prompt)]
     if provider != "gemini" && provider != "xai_responses"
-        for h in prior_history
+        with_tools = last(findall(h -> !isempty(get(h, "tools", Any[])), prior_history), 6)
+        for (hi, h) in enumerate(prior_history)
             role = get(h,"role","user") == "model" ? "assistant" : get(h,"role","user")
+            if !chat_mode && hi in with_tools
+                did = first(h["tools"], 4)
+                ids = ["past_$(hi)_$(n)" for n in eachindex(did)]
+                push!(oai_messages, Dict("role"=>"assistant", "content"=>"", "tool_calls"=>[
+                    Dict("id"=>ids[n], "type"=>"function", "function"=>Dict("name"=>d["name"], "arguments"=>JSON.json(d["args"])))
+                    for (n, d) in enumerate(did)]))
+                for (n, d) in enumerate(did)
+                    push!(oai_messages, Dict("role"=>"tool", "tool_call_id"=>ids[n], "content"=>string(d["result"])))
+                end
+            end
             if role == "function"
                 for part in get(h,"parts",[])
                     fr = get(part,"functionResponse",nothing)
@@ -2102,7 +2147,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         pp["supports_top_p"] && takes("top_p") && (payload["top_p"] = top_p)
         force_synthesis = (loop_iter >= max_tool_loops)
         if !chat_mode && pp["supports_tools"] && !force_synthesis && takes("tools")
-            payload["tools"]       = oai_tools
+            payload["tools"]       = _tools_now()
             takes("tool_choice") && (payload["tool_choice"] = "auto")
         end
 
@@ -2113,7 +2158,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         _backend_last_request_status[] = "sent"
         _broadcast(_backend_state_payload())
         if provider == "openrouter"
-            thinking = _or_thinking(actual_model, think_level)
+            thinking = _or_thinking(actual_model, think_level; hands=haskey(payload, "tools"))
             thinking === nothing || (payload["reasoning"] = thinking)
         end
         payload["stream"] = true
@@ -2261,14 +2306,25 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 end
                 res, elapsed = _execute_tool_call(ws, engine, tc_name, tc_args; loop_iter=loop_iter)
                 last_tool_name_used = tc_name; last_tool_elapsed_used = elapsed
+                push!(turn_tools, _tool_memory(tc_name, tc_args, res))
                 haskey(res, "error") && (think_level = "high")   # something broke: think harder
                 # Append tool result with the EXACT same tc_id — this is the roundtrip
                 push!(oai_messages, Dict("role"=>"tool","tool_call_id"=>tc_id,"content"=>JSON.json(res)))
             end
         elseif haskey(msg,"content") && !isnothing(msg["content"])
             reply_txt = string(msg["content"])
+            if !sent_back && isempty(turn_tools) && haskey(payload, "tools") && _only_talked(reply_txt, txt)
+                sent_back = true
+                think_level = "high"
+                push!(oai_messages, Dict("role"=>"assistant", "content"=>reply_txt))
+                push!(oai_messages, Dict("role"=>"user", "content"=>
+                    "[Engine note, not the user] Nothing happened: that was only text, no tool was called. Call the tool now to really do it, then say briefly what came back. Do not repeat the code."))
+                note = Dict("type"=>"tool", "text"=>"$(engine.current_agent_name) wrote it out instead of doing it. Sent back to use the tools.")
+                _ws_send(ws, JSON.json(note)); log_ws_message_out(note)
+                continue
+            end
             final_reply *= reply_txt
-            push!(history, Dict("role"=>"model","agent"=>string(engine.current_agent_name),"parts"=>[Dict("text"=>reply_txt)]))
+            push!(history, Dict("role"=>"model","agent"=>string(engine.current_agent_name),"tools"=>turn_tools,"parts"=>[Dict("text"=>reply_txt)]))
             out = Dict("type"=>"spark","text"=>reply_txt)
             _ws_send(ws, JSON.json(out)); log_ws_message_out(out)
             log_cognitive_thought("Generated response ($(length(reply_txt)) chars)")
@@ -2341,7 +2397,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
 # Persist the turn ALWAYS — even an aborted/empty reply must not erase the user's
 # message from the conversation record (it rehydrates after a restart).
     isempty(final_reply) || Main.JLEngine.record_turn!(engine, txt, final_reply; snapshot=snapshot)
-    _persist_conversation_turn!(txt, final_reply, snapshot)
+    _persist_conversation_turn!(txt, final_reply, snapshot, turn_tools)
     elapsed_total = round(Int, datetime2unix(now()) * 1000) - turn_start_ms
     log_turn_complete(txt, length(final_reply), loop_iter, elapsed_total)
     _db_write_turn_snapshot(

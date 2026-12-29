@@ -4,7 +4,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
         "description" => "Read the contents of a file from disk.",
         "parameters" => Dict(
             "type" => "OBJECT",
-            "properties" => Dict("path" => Dict("type" => "STRING", "description" => "Absolute or relative file path")),
+            "properties" => Dict("path" => Dict("type" => "STRING", "description" => "Absolute path anywhere on this computer, ~ for the user's folder, or a path relative to the active project")),
             "required" => ["path"]
         )
     ),
@@ -14,7 +14,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
         "parameters" => Dict(
             "type" => "OBJECT",
             "properties" => Dict(
-                "path"    => Dict("type" => "STRING", "description" => "File path to write"),
+                "path"    => Dict("type" => "STRING", "description" => "Absolute path anywhere on this computer, ~ for the user's folder, or a path relative to the active project"),
                 "content" => Dict("type" => "STRING", "description" => "Content to write")
             ),
             "required" => ["path", "content"]
@@ -25,7 +25,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
         "description" => "List files in a directory.",
         "parameters" => Dict(
             "type" => "OBJECT",
-            "properties" => Dict("path" => Dict("type" => "STRING", "description" => "Directory path (defaults to '.')")),
+            "properties" => Dict("path" => Dict("type" => "STRING", "description" => "Absolute folder path anywhere on this computer, ~ for the user's folder, or relative to the active project (default '.')")),
             "required" => []
         )
     ),
