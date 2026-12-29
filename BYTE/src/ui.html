@@ -4226,12 +4226,15 @@ window.EngineSettings = {
     if (cfg.gemini_endpoint) this.setInputValue('cfg-gemini-endpoint', cfg.gemini_endpoint);
 
     // Credential Badges & Masked Previews
-    this.updateCredentialBadge('openrouter', cfg.has_openrouter_key, cfg.openrouter_key_preview, 'cfg-openrouter-key');
-    this.updateCredentialBadge('gemini', cfg.has_gemini_key, cfg.gemini_key_preview, 'cfg-gemini-key');
-    this.updateCredentialBadge('openai', cfg.has_openai_key, cfg.openai_key_preview, 'cfg-openai-key');
-    this.updateCredentialBadge('xai', cfg.has_xai_key, cfg.xai_key_preview, 'cfg-xai-key');
-    this.updateCredentialBadge('cerebras', cfg.has_cerebras_key, cfg.cerebras_key_preview, 'cfg-cerebras-key');
-    this.updateCredentialBadge('github', cfg.has_github_token, cfg.github_token_preview, 'cfg-github-token');
+    // /api/config sends <provider>_has_key and <provider>_key_preview (Config.get_config_dict).
+    const credHas = p => !!(cfg[`${p}_has_key`] ?? cfg[`has_${p}_key`] ?? (p === 'github' ? cfg.has_github_token : undefined));
+    const credPreview = p => cfg[`${p}_key_preview`] || (p === 'github' ? cfg.github_token_preview : '') || '';
+    this.updateCredentialBadge('openrouter', credHas('openrouter'), credPreview('openrouter'), 'cfg-openrouter-key');
+    this.updateCredentialBadge('gemini', credHas('gemini'), credPreview('gemini'), 'cfg-gemini-key');
+    this.updateCredentialBadge('openai', credHas('openai'), credPreview('openai'), 'cfg-openai-key');
+    this.updateCredentialBadge('xai', credHas('xai'), credPreview('xai'), 'cfg-xai-key');
+    this.updateCredentialBadge('cerebras', credHas('cerebras'), credPreview('cerebras'), 'cfg-cerebras-key');
+    this.updateCredentialBadge('github', credHas('github'), credPreview('github'), 'cfg-github-token');
 
     // 3. Sampling
     this.setRangeValue('cfg-default-temperature', 'cfg-default-temperature-val', cfg.default_temperature, 0.7);
@@ -4385,7 +4388,8 @@ window.ModelCatalogManager = {
 
     const groups = {};
     for (const m of this.models) {
-      const vendor = (m.id.endsWith(':free') && !m.id.startsWith('scaledown/')) ? 'Free' : (m.provider || (m.id.includes('/') ? m.id.split('/')[0] : 'other'));
+      // Group by the vendor in the model id (anthropic/, openai/...); provider is "openrouter" for every catalog entry.
+      const vendor = (m.id.endsWith(':free') && !m.id.startsWith('scaledown/')) ? 'Free' : (m.id.includes('/') ? m.id.split('/')[0] : (m.provider || 'other'));
       const vendorName = vendor.charAt(0).toUpperCase() + vendor.slice(1);
       if (!groups[vendorName]) groups[vendorName] = [];
       groups[vendorName].push(m);
