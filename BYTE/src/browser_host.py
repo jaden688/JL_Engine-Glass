@@ -3,10 +3,13 @@
 Reads one JSON command per line on stdin, writes one JSON event per line on stdout.
 A command with an "id" always gets one {"type":"browser_reply","id":...} back.
 """
-import asyncio, base64, json, os, re, sys, urllib.parse
+import asyncio, base64, json, os, re, subprocess, sys, urllib.parse
 from playwright.async_api import async_playwright
 
 PROFILE = sys.argv[1]
+# Chrome or Edge is used when the PC has one. If it has neither, Playwright's own Chromium
+# is fetched once into the engine's data folder, so the Browser tab still works.
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.path.dirname(os.path.abspath(PROFILE)), "browsers"))
 KEYS = {" ": "Space"}
 
 
@@ -40,7 +43,14 @@ class Host:
 
     async def start(self, pw):
         last = None
-        for channel in ("chrome", "msedge", None):
+        for channel in ("chrome", "msedge", None, "fetched"):
+            if channel == "fetched":
+                say({"type": "browser_status", "text": "No Chrome or Edge on this PC, so the engine is getting its own browser. This happens once."})
+                got = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "playwright", "install", "chromium"],
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                if got.returncode:
+                    raise RuntimeError("No Chrome or Edge, and the engine couldn't download its own browser: " + (got.stderr or "")[-300:]) from last
+                channel = None
             try:
                 self.ctx = await pw.chromium.launch_persistent_context(
                     PROFILE, channel=channel, headless=os.environ.get("SPARKBYTE_BROWSER_HEADLESS", "1") != "0",
