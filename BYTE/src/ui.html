@@ -5607,11 +5607,15 @@ function auraColour(css,el){
   if(el){const r=el.getBoundingClientRect();Aura.ox=(r.left+r.width/2)/innerWidth;Aura.oy=1-(r.top+r.height/2)/innerHeight;}
 }
 (function(){
-  const cv=$('wave-canvas'),gl=cv.getContext('webgl',{antialias:false,alpha:false,powerPreference:'high-performance'});
+  let cv=$('wave-canvas'),gl=null,lostAt=0;
   const still=matchMedia('(prefers-reduced-motion: reduce)');
-  if(!gl){document.body.classList.add('no-waves');}
-  let prog,loc={},t=Math.random()*60,last=0;
-  if(gl){
+  let prog=null,loc={},t=Math.random()*60,last=0;
+  // Sleep, a driver hiccup or a graphics switch can take the drawing surface away at any
+  // time. Build it again when it comes back, or on a fresh canvas when it does not.
+  function light(){
+    prog=null;loc={};
+    gl=cv.getContext('webgl',{antialias:false,alpha:false});
+    if(!gl||gl.isContextLost()){lostAt=performance.now();document.body.classList.add('no-waves');return;}
     const FS=`precision highp float;
 uniform vec2 R,O;uniform float T,H,K,Q,W;uniform vec3 A,B;
 vec3 hue(vec3 c,float a){const vec3 k=vec3(.57735);float s=sin(a),q=cos(a);return c*q+cross(k,c)*s+k*dot(k,c)*(1.-q);}
@@ -5647,8 +5651,17 @@ void main(){
       gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
       const a=gl.getAttribLocation(prog,'p');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
       for(const u of ['R','O','T','H','K','Q','W','A','B'])loc[u]=gl.getUniformLocation(prog,u);
+      gl.viewport(0,0,cv.width,cv.height);lostAt=0;document.body.classList.remove('no-waves');
     }catch(e){console.warn('Waves need WebGL:',e);prog=null;document.body.classList.add('no-waves');}
   }
+  function watch(){
+    cv.addEventListener('webglcontextlost',e=>{e.preventDefault();prog=null;lostAt=performance.now();document.body.classList.add('no-waves');});
+    cv.addEventListener('webglcontextrestored',light);
+  }
+  function relight(){
+    const fresh=cv.cloneNode(false);cv.replaceWith(fresh);cv=fresh;watch();light();
+  }
+  watch();light();
   // The voice line in the mood panel: flat when quiet, alive when they talk.
   const vc=$('voice'),vx=vc.getContext('2d');
   function voice(){
@@ -5679,6 +5692,7 @@ void main(){
     const speed=(SPEED_MULT[apConfig.speed]??.4)/.4;
     t+=dt*speed*(still.matches?0:(.55+.9*Aura.heat+1.1*Aura.kick));
     voice();
+    if(lostAt&&now-lostAt>2500)relight();
     const on=prog&&apConfig.style==='waves';cv.style.display=on?'block':'none';
     if(!on)return;
     const s=.6,w=Math.round(innerWidth*s),h=Math.round(innerHeight*s);
