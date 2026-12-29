@@ -608,7 +608,7 @@ function _webula_terminal_open(ws)
     else
         # Same calls as winpty (read, write, setwinsize, terminate), on a real Unix pty.
         shell = something(Sys.which("bash"), Sys.which("sh"), "/bin/sh")
-        pyimport("ptyprocess").PtyProcessUnicode.spawn(pylist([shell, "-i"]), cwd=cwd, dimensions=(24, 100))
+        pyimport("ptyprocess").PtyProcessUnicode.spawn(_python_module().pylist([shell, "-i"]), cwd=cwd, dimensions=(24, 100))
     end
     _WEBULA_TERMINAL[] = proc
     _WEBULA_TERMINAL_OWNER[] = ws
