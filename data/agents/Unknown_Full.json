@@ -167,6 +167,7 @@
     },
     "state_modulation_profile": {
       "baseline_state": "in-character",
+      "baseline_openness": 0.7,
       "intensity_thresholds": {
         "task_complexity_high": "focused-character",
         "task_complexity_low": "expressive-character"

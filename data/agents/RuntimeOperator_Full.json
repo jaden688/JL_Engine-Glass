@@ -167,6 +167,7 @@
     },
     "state_modulation_profile": {
       "baseline_state": "in-operator",
+      "baseline_openness": 0.7,
       "intensity_thresholds": {
         "task_complexity_high": "focused-operator",
         "task_complexity_low": "expressive-operator"

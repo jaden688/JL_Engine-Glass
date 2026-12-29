@@ -18,6 +18,7 @@ include("Tools.jl")
 include("Telemetry.jl")
 include("SessionAudit.jl")
 include("WebulaRelations.jl")
+include("Browser.jl")
 
 export init, serve, launch, process_message, install_cognitive_callback!
 
@@ -160,12 +161,183 @@ global _current_gear  = "LITE_REASONING"
 global _active_modes  = ["SASS", "HUMAN", "BINDING"]
 const  _generation_abort = Ref(false)   # set true to break the agentic loop
 
+# Free models that answered in character and used tools when tested on 2026-12-28.
+const _FREE_BACKUPS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
+
 const _GEMMA_MODELS = [
     "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-3-27b-it", "gemma-3-12b-it",
     "google/gemma-2-27b-it", "google/gemma-2-9b-it"
 ]
 const _NO_TOOL_MODELS = String[]
 const _NO_TOOL_MODEL_PREFIXES = ["x-ai/", "poolside/"]
+
+# Real token streaming. Sends each piece to the UI as it arrives, then returns the
+# same shape as a non-streamed response so the agent loop does not change.
+function _ui_delta(ws, msg)
+    try WebSockets.send(ws, JSON.json(msg)) catch end   # skips the session log per token
+end
+
+function _stream_chat(ws, url, headers, body, timeout_s)
+    content = IOBuffer(); reasoning = IOBuffer()
+    calls = Dict{Int,Dict{String,Any}}(); details = Any[]
+    finish = nothing; usage = nothing; model = nothing; failure = nothing
+    status = 0; raw_error = ""
+
+    function take_line(line)
+        startswith(line, "data:") || return      # blank lines and keep-alive comments
+        piece = strip(line[6:end])
+        (isempty(piece) || piece == "[DONE]") && return
+        ev = JSON.parse(String(piece))
+        haskey(ev, "error") && (failure = ev["error"])
+        u = get(ev, "usage", nothing); u === nothing || (usage = u)
+        m = get(ev, "model", nothing); m === nothing || (model = m)
+        choices = get(ev, "choices", nothing)
+        (choices === nothing || isempty(choices)) && return
+        f = get(choices[1], "finish_reason", nothing); f === nothing || (finish = f)
+        d = get(choices[1], "delta", nothing); d === nothing && return
+        think = something(get(d, "reasoning_content", nothing), get(d, "reasoning", nothing), "")
+        if think isa AbstractString && !isempty(think)
+            print(reasoning, think)
+            _ui_delta(ws, Dict("type"=>"thinking", "text"=>think, "delta"=>true))
+        end
+        rd = get(d, "reasoning_details", nothing); rd === nothing || append!(details, rd)
+        text = get(d, "content", nothing)
+        if text isa AbstractString && !isempty(text)
+            print(content, text)
+            _ui_delta(ws, Dict("type"=>"spark_delta", "text"=>text))
+        end
+        for tc in something(get(d, "tool_calls", nothing), [])
+            i = Int(get(tc, "index", 0))
+            call = get!(() -> Dict{String,Any}("id"=>"call_$i", "type"=>"function",
+                        "function"=>Dict{String,Any}("name"=>"", "arguments"=>"")), calls, i)
+            id = get(tc, "id", nothing); (id === nothing || isempty(id)) || (call["id"] = id)
+            fn = get(tc, "function", nothing); fn === nothing && continue
+            name = get(fn, "name", nothing); (name === nothing || isempty(name)) || (call["function"]["name"] = name)
+            args = get(fn, "arguments", nothing); args === nothing || (call["function"]["arguments"] *= args)
+        end
+    end
+
+    HTTP.open("POST", url, headers; readtimeout=timeout_s, status_exception=false) do io
+        write(io, body); HTTP.closewrite(io)
+        status = Int(HTTP.startread(io).status)
+        if status != 200
+            raw_error = String(read(io))
+            return
+        end
+        pending = UInt8[]
+        while !eof(io) && !_generation_abort[]
+            append!(pending, readavailable(io))
+            while (nl = findfirst(==(UInt8('\n')), pending)) !== nothing
+                line = String(pending[1:nl-1])
+                deleteat!(pending, 1:nl)
+                take_line(rstrip(line, '\r'))
+            end
+        end
+    end
+    _ui_delta(ws, Dict("type"=>"spark_delta_end"))
+
+    if status != 200
+        parsed = try JSON.parse(raw_error) catch; Dict{String,Any}("error"=>Dict("code"=>status, "message"=>first(raw_error, 500))) end
+        return status, parsed
+    end
+    failure === nothing || return status, Dict{String,Any}("error"=>failure)
+
+    text = String(take!(content)); thought = String(take!(reasoning))
+    msg = Dict{String,Any}("role"=>"assistant", "content"=>(isempty(text) ? nothing : text))
+    isempty(thought) || (msg["reasoning"] = thought)
+    isempty(details) || (msg["reasoning_details"] = details)
+    isempty(calls) || (msg["tool_calls"] = Any[calls[i] for i in sort!(collect(keys(calls)))])
+    data = Dict{String,Any}("model"=>model, "usage"=>usage,
+        "choices"=>Any[Dict{String,Any}("message"=>msg, "finish_reason"=>something(finish, "unknown"))])
+    # An empty stream is a failed reply, not an empty message.
+    (isempty(text) && isempty(calls) && isempty(thought)) && (data["choices"] = Any[])
+    return status, data
+end
+
+# Live per-model parameter support from OpenRouter's catalog, refreshed hourly.
+const _OR_CAPS = Ref(Dict{String,Set{String}}())
+const _OR_CAPS_AT = Ref(0.0)
+const _OR_THINKING = Ref(Dict{String,Vector{String}}())
+function _or_supports(model::AbstractString, param::String)::Bool
+    if time() - _OR_CAPS_AT[] > 3600
+        _OR_CAPS_AT[] = time()
+        try
+            r = HTTP.get("https://openrouter.ai/api/v1/models"; readtimeout=20, connect_timeout=10)
+            models = JSON.parse(String(r.body))["data"]
+            _OR_CAPS[] = Dict{String,Set{String}}(
+                string(m["id"]) => Set{String}(string(x) for x in something(get(m, "supported_parameters", nothing), []))
+                for m in models)
+            _OR_THINKING[] = Dict{String,Vector{String}}(
+                string(m["id"]) => String[string(x) for x in something(get(m["reasoning"], "supported_efforts", nothing), [])]
+                for m in models if get(m, "reasoning", nothing) isa AbstractDict)
+        catch e
+            @warn "OpenRouter capability refresh failed" exception=e
+        end
+    end
+    caps = get(_OR_CAPS[], String(model), nothing)
+    # Unknown model or no data: send it and let the API answer.
+    return caps === nothing || isempty(caps) || param in caps
+end
+
+# Every model names different thinking levels. Pick the closest one it really has.
+const _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+function _or_thinking(model::AbstractString, level::String)
+    _or_supports(model, "reasoning") || return nothing
+    offered = filter(in(_EFFORTS), get(_OR_THINKING[], String(model), String[]))
+    isempty(offered) && return Dict{String,Any}("enabled" => level != "low")
+    want = findfirst(==(level), _EFFORTS)
+    # On a tie, banter goes down a level and real work goes up.
+    lean = level == "low" ? 0.1 : -0.1
+    rank(e) = (i = findfirst(==(e), _EFFORTS); abs(i - want) + lean * sign(i - want))
+    return Dict{String,Any}("effort" => offered[argmin(rank.(offered))])
+end
+
+# Each agent keeps its own conversation. Models copy the voice they see most of, so another
+# agent's replies must never sit in this one's chat; it gets a short note about them instead.
+_turn_text(h) = h === nothing ? "" : join([string(part["text"]) for part in get(h, "parts", []) if haskey(part, "text")], " ")
+function _own_history(prior, me::String)
+    own = Any[]; elsewhere = Tuple{String,String,String}[]
+    asked = nothing
+    for h in prior
+        speaker = string(get(h, "agent", ""))
+        if isempty(speaker) || speaker == me
+            push!(own, h)
+        elseif get(h, "role", "") == "model"
+            push!(elsewhere, (speaker, _turn_text(asked), _turn_text(h)))
+            asked = nothing
+        else
+            asked = h
+        end
+    end
+    return own, elsewhere
+end
+function _identity_close(engine, elsewhere)
+    me = string(engine.current_agent_name)
+    lines = String[]
+    if !isempty(elsewhere)
+        push!(lines, "--- WHAT THE USER RECENTLY DID WITH OTHER AGENTS (background, not your words) ---")
+        for (speaker, asked, answered) in last(elsewhere, 6)
+            clip(t, n) = first(replace(t, r"\s+" => " "), n)
+            push!(lines, "- To $speaker: \"$(clip(asked, 200))\" | $speaker's answer began: \"$(clip(answered, 160))\"")
+        end
+        push!(lines, "")
+    end
+    push!(lines, "=== YOU ARE $(uppercase(me)) ===")
+    push!(lines, "Everything you write is $me speaking, as the JSON above defines $me. No other agent's name, voice or catchphrases are yours.")
+    return "\n\n" * join(lines, "\n")
+end
+
+# The agent picked in the UI is law: every window shows it and a restart keeps it.
+_active_agent_file() = joinpath(Main.JLEngine.state_root(_engine_project_root()), "active_agent.txt")
+function _announce_agent!(engine)
+    name = string(engine.current_agent_name)
+    try write(_active_agent_file(), name) catch e; @warn "Could not save the active agent" exception=e end
+    out = Dict("type"=>"agent_changed", "agent"=>name,
+               "json_bytes"=>ncodeunits(JSON.json(engine.current_agent_data)),
+               "file"=>something(engine.current_agent_file, "unknown"))
+    _broadcast(out); log_ws_message_out(out)
+    _broadcast(_build_mind_graph(engine))
+end
 
 function _model_supports_tools(model::AbstractString)::Bool
     model in _NO_TOOL_MODELS && return false
@@ -1102,25 +1274,25 @@ function _load_recent_conversation_history(; limit::Int=400, char_budget::Int=20
     db === nothing && return Any[]
     try
         rows = DBInterface.execute(db, """
-            SELECT user_text, assistant_text
+            SELECT user_text, assistant_text, agent
             FROM conversation_turns
             ORDER BY id DESC LIMIT ?
         """, (limit,)) |> DataFrame
         history = Any[]
         used = 0
         # Select complete newest turns, then reverse the TURN order only.
-        selected = Tuple{String,String}[]
+        selected = Tuple{String,String,String}[]
         for i in 1:nrow(rows)
             user_text = string(coalesce(rows[i, :user_text], ""))
             assistant_text = string(coalesce(rows[i, :assistant_text], ""))
             cost = length(user_text) + length(assistant_text)
             used + cost > char_budget && break
             used += cost
-            push!(selected, (user_text, assistant_text))
+            push!(selected, (user_text, assistant_text, string(coalesce(rows[i, :agent], ""))))
         end
-        for (user_text, assistant_text) in reverse(selected)
-            !isempty(user_text) && push!(history, Dict("role"=>"user", "parts"=>[Dict("text"=>user_text)]))
-            !isempty(assistant_text) && push!(history, Dict("role"=>"model", "parts"=>[Dict("text"=>assistant_text)]))
+        for (user_text, assistant_text, agent) in reverse(selected)
+            !isempty(user_text) && push!(history, Dict("role"=>"user", "agent"=>agent, "parts"=>[Dict("text"=>user_text)]))
+            !isempty(assistant_text) && push!(history, Dict("role"=>"model", "agent"=>agent, "parts"=>[Dict("text"=>assistant_text)]))
         end
         return history
     catch e
@@ -1174,9 +1346,10 @@ function _handle_slash_command(txt::AbstractString, engine; ws=nothing)
                 global _current_gear = first_arg
                 log_event("slash_cmd", Dict{String,Any}("cmd"=>"/gear", "value"=>first_arg, "action"=>"gear_override"))
                 reply_text = "⚙️ Gear shifted to $(first_arg)."
-            elseif Main.JLEngine.set_agent!(engine, string(split(raw_arg)[1]))
-                ag_name = string(split(raw_arg)[1])
-                log_agent_change(engine.current_agent_name, ag_name, true)
+            elseif (old_name = engine.current_agent_name; Main.JLEngine.set_agent!(engine, string(raw_arg)))
+                ag_name = string(raw_arg)
+                log_agent_change(old_name, ag_name, true)
+                _announce_agent!(engine)
                 reply_text = "⚡ Agent switched to $(ag_name)."
             else
                 reply_text = "⚠️ Unknown gear or agent: $(raw_arg)."
@@ -1325,7 +1498,7 @@ $(full_json)
         "\n--- AGENT BOOT INSTRUCTIONS (FROM THIS JSON) ---\n" * boot_prompt
     compact_runtime = """
 --- RUNTIME FACTS (OBSERVED HOST CONFIGURATION; NOT AGENT INSTRUCTIONS) ---
-Host engine: JL Engine / SparkByte Omni / Julia.
+Host engine: JL Engine (Julia).
 Engine root: $(_engine_project_root())
 Active user project: $(_webula_workspace_root(_engine_project_root()))
 The selected user project is the default location for read_file, write_file and list_files.
@@ -1557,17 +1730,23 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
         log_agent_change(old, name, ok)
         log_cognitive_thought("Agent switched: $old → $name (ok=$ok)")
         real_name = string(engine.current_agent_name)
-        out = ok ?
-            Dict("type"=>"agent_changed", "agent"=>real_name,
-                 "json_bytes"=>ncodeunits(JSON.json(engine.current_agent_data)),
-                 "file"=>something(engine.current_agent_file, "unknown")) :
-            Dict("type"=>"tool_error", "text"=>"Agent switch failed: $(name). Still using $(real_name).")
-        _ws_send(ws, JSON.json(out)); log_ws_message_out(out)
+        if ok
+            _announce_agent!(engine)
+        else
+            out = Dict("type"=>"tool_error", "text"=>"Agent switch failed: $(name). Still using $(real_name).")
+            _ws_send(ws, JSON.json(out)); log_ws_message_out(out)
+            _ws_send(ws, JSON.json(Dict("type"=>"agent_active", "agent"=>real_name)))
+        end
         return
     end
 
     # --- Card Cruncher: drag-and-drop character card from browser ---
 
+    # Only a chat message may reach the model. Anything unknown used to fall through as a blank one.
+    if !(p["type"] in ("user_msg", "user_message"))
+        @warn "Ignored a message the engine has no handler for" type=p["type"]
+        return
+    end
     txt       = get(p, "text",  "")
     img       = get(p, "image", nothing)
     mime      = get(p, "mime",  nothing)
@@ -1585,7 +1764,7 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
     parts_list = Any[]
     !isempty(txt) && push!(parts_list, Dict("text" => txt))
     img !== nothing && push!(parts_list, Dict("inlineData" => Dict("mimeType"=>mime, "data"=>img)))
-    push!(history, Dict("role"=>"user", "parts"=>parts_list))
+    push!(history, Dict("role"=>"user", "agent"=>string(engine.current_agent_name), "parts"=>parts_list))
 
     # --- JL Engine cognitive snapshot (once per turn) ---
     snapshot = Main.JLEngine.analyze_turn!(engine, txt; agent_name=engine.current_agent_name)
@@ -1623,12 +1802,15 @@ _ws_send(ws, JSON.json(Dict("type"=>"thinking", "text"=>think_text, "delta"=>fal
 
     boot_prompt = Main.JLEngine.get_llm_boot_prompt(engine)
     mpf_directive = string(get(snapshot, "mpf_state_directive", ""))
+    emotion = something(get(snapshot["aperture_state"], "emotion_meta", nothing), Dict{String,Any}())
+    emotion_line = isempty(emotion) ? "none" : "$(get(emotion, "label", "?")) - $(something(get(emotion, "style", nothing), ""))"
     cognitive_state = """
 --- JL ENGINE COGNITIVE STATE ---
 TRIGGER: $(get(snapshot, "trigger", "neutral"))
 GAIT: $(_current_gear)
 RHYTHM MODE: $(snapshot["rhythm"]["mode"])
 EMOTIONAL APERTURE: $(snapshot["aperture_state"]["mode"])
+CURRENT EMOTION (from your own palette): $(emotion_line)
 ENGINE BEHAVIOR GRID: #$(get(behavior_state, "number", "?")) [$(get(behavior_state, "id", "?"))] (diagnostic, not a style instruction)
 AGENT-AUTHORED STATE: $(get(mpf_profile, "source", "") == "mpf_fallback" ? "not defined" : get(mpf_profile, "label", "unknown"))
 DRIFT PRESSURE: $(round(snapshot["drift"]["pressure"]; digits=3))
@@ -1639,6 +1821,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     # the active agent's own identity. The separate core runtime still has it.
     sys_prompt = _compose_authoritative_agent_prompt(
         engine, boot_prompt, cognitive_state, mpf_directive)
+    prior_history, elsewhere = _own_history(isempty(history) ? Any[] : history[1:end-1], string(engine.current_agent_name))
+    sys_prompt *= _identity_close(engine, elsewhere)
 
     # ── Provider profiles ───────────────────────────────────────────────────
     # Single source of truth for every provider's capabilities and wire‑up.
@@ -1683,23 +1867,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     safety = [Dict("category"=>"HARM_CATEGORY_$c", "threshold"=>"BLOCK_NONE")
               for c in ["HATE_SPEECH","HARASSMENT","DANGEROUS_CONTENT","SEXUALLY_EXPLICIT","CIVIC_INTEGRITY"]]
     gen_config = Dict{String,Any}("temperature"=>temp, "topP"=>top_p)
-    # thinking_config only on models that actually support it (2.5+, 3.x) — never Gemma or 2.0
-    _supports_thinking = !(_current_model in _GEMMA_MODELS) && (
-        occursin("2.5", _current_model) ||
-        occursin("thinking", lowercase(_current_model)) ||
-        match(r"gemini-3", _current_model) !== nothing
-    )
-    if _supports_thinking
-        _is_flash_lite = occursin("flash-lite", lowercase(_current_model))
-        _is_flash      = occursin("flash", lowercase(_current_model)) && !_is_flash_lite
-        if _is_flash_lite
-            gen_config["thinking_config"] = Dict("thinking_level"=>"LOW")
-        elseif _is_flash
-            gen_config["thinking_config"] = Dict("thinking_level"=>"MEDIUM")
-        else
-            gen_config["thinking_config"] = Dict("thinking_level"=>"HIGH")
-        end
-    end
+    think_level = string(get(snapshot, "thinking_level", "medium"))
+    _sent = provider == "openrouter" ? _or_thinking(turn_model, think_level) : nothing
+    gen_config["thinking_config"] = Dict("thinking_level" => _sent === nothing ? "not supported" :
+        "$(think_level) → $(get(_sent, "effort", get(_sent, "enabled", false) ? "on" : "off"))")
     # Gemma → force chat mode (no tools)
     if _current_model in _GEMMA_MODELS || !_model_supports_tools(_current_model)
         chat_mode = true
@@ -1707,6 +1878,11 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
 
     log_system_prompt(sys_prompt, snapshot)
     log_param_decision(gen_config, snapshot)
+    # Tell the page the mood before the reply starts, so the gauge leads the words.
+    _ws_send(ws, JSON.json(Dict("type"=>"mood", "agent"=>string(engine.current_agent_name),
+        "emotion"=>string(something(get(emotion, "label", nothing), "steady")),
+        "style"=>string(something(get(emotion, "style", nothing), "")),
+        "temperature"=>round(temp; digits=2), "thinking"=>think_level, "gait"=>_current_gear)))
 
     # ── Schema normalizer ─────────────────────────────────────────────────────
     # Gemini uses UPPERCASE JSON schema types (STRING, OBJECT, ARRAY…)
@@ -1779,8 +1955,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     # --- Agentic tool loop ---
     final_reply = ""
     reasoning_accum = ""
+    served_model = turn_model
+    busy_tries = 0
+    tried_models = Set{String}([turn_model])
     loop_iter   = 0
-    prior_history = isempty(history) ? Any[] : history[1:end-1]
     max_tool_loops = try parse(Int, get(ENV, "BYTE_MAX_TOOL_LOOPS", "20")) catch; 20 end
     max_repeat_tool_calls = 4
     max_calls_per_tool = try parse(Int, get(ENV, "BYTE_MAX_CALLS_PER_TOOL", "25")) catch; 25 end
@@ -1807,7 +1985,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         tool_guard_hit = true
         guard_text = "⚠️ Tool loop guard tripped: $(reason). I stopped the tool spam instead of hanging the UI."
         final_reply = guard_text
-        push!(history, Dict("role"=>"model","parts"=>[Dict("text"=>guard_text)]))
+        push!(history, Dict("role"=>"model","agent"=>string(engine.current_agent_name),"parts"=>[Dict("text"=>guard_text)]))
         out_guard = Dict("type"=>"spark", "text"=>guard_text)
         _ws_send(ws, JSON.json(out_guard)); log_ws_message_out(out_guard)
         log_cognitive_thought("⚠️ Tool loop guard tripped: $reason")
@@ -1915,16 +2093,17 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             break
         end
 
-        actual_model = provider == "ollama" ? replace(turn_model, "ollama:"=>"") : turn_model
+        actual_model = provider == "ollama" ? replace(turn_model, "ollama:"=>"") : served_model
 
         # Build payload from profile — profile is the single source of truth
-        payload = Dict{String,Any}("model"=>actual_model, "messages"=>oai_messages,
-                                   "temperature"=>temp)
-        pp["supports_top_p"] && (payload["top_p"] = top_p)
+        payload = Dict{String,Any}("model"=>actual_model, "messages"=>oai_messages)
+        takes(p) = provider != "openrouter" || _or_supports(actual_model, p)
+        takes("temperature") && (payload["temperature"] = temp)
+        pp["supports_top_p"] && takes("top_p") && (payload["top_p"] = top_p)
         force_synthesis = (loop_iter >= max_tool_loops)
-        if !chat_mode && pp["supports_tools"] && !force_synthesis
+        if !chat_mode && pp["supports_tools"] && !force_synthesis && takes("tools")
             payload["tools"]       = oai_tools
-            payload["tool_choice"] = "auto"
+            takes("tool_choice") && (payload["tool_choice"] = "auto")
         end
 
         headers = ["Content-Type"=>"application/json", "Authorization"=>"Bearer $api_key"]
@@ -1933,17 +2112,41 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         _backend_last_request_provider[] = provider
         _backend_last_request_status[] = "sent"
         _broadcast(_backend_state_payload())
+        if provider == "openrouter"
+            thinking = _or_thinking(actual_model, think_level)
+            thinking === nothing || (payload["reasoning"] = thinking)
+        end
+        payload["stream"] = true
         wire_body = JSON.json(payload)
         audit_tag = audit_api_request(turn_model, provider, api_url, wire_body)
-        resp = try
-            HTTP.post(api_url, headers, wire_body; readtimeout=api_timeout_s)
+        status, data = try
+            _stream_chat(ws, api_url, headers, wire_body, api_timeout_s)
         catch transport_error
             audit_api_error(audit_tag, transport_error)
             rethrow()
         end
-        raw_response = String(resp.body)
-        audit_api_response(audit_tag, Int(resp.status), raw_response)
-        data = JSON.parse(raw_response)
+        resp = (status=status,)
+        raw_response = JSON.json(data)
+        audit_api_response(audit_tag, status, raw_response)
+
+        problem = get(data, "error", nothing)
+        if problem isa AbstractDict && string(get(problem, "code", status)) == "429" && endswith(served_model, ":free")
+            busy_tries += 1
+            if busy_tries == 1
+                sleep(2)
+                loop_iter -= 1
+                continue
+            end
+            pick = findfirst(m -> !(m in tried_models), _FREE_BACKUPS)
+            if pick !== nothing
+                full, served_model = served_model, _FREE_BACKUPS[pick]
+                push!(tried_models, served_model); busy_tries = 0
+                note = Dict("type"=>"tool", "text"=>"$(last(split(full, '/'))) is full right now, so $(last(split(served_model, '/'))) is taking this one.")
+                _ws_send(ws, JSON.json(note)); log_ws_message_out(note)
+                loop_iter -= 1
+                continue
+            end
+        end
 
         # 🎫 Token accounting — fold this call's usage into the session counter
         _record_token_usage(get(data, "usage", nothing), loop_iter)
@@ -1952,6 +2155,12 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             provider_error = get(data, "error", Dict{String,Any}())
             error_code = provider_error isa AbstractDict ? string(get(provider_error, "code", "unknown")) : "unknown"
             error_message = provider_error isa AbstractDict ? string(get(provider_error, "message", provider_error)) : string(provider_error)
+            if provider_error isa AbstractDict
+                # The useful part hides under metadata; "Provider returned error" tells nobody anything.
+                meta = get(provider_error, "metadata", nothing)
+                raw = meta isa AbstractDict ? get(meta, "raw", nothing) : nothing
+                raw === nothing || (error_message = first(string(raw), 500))
+            end
             err_msg = if error_code == "provider_unavailable"
                 "ERROR: OpenRouter provider unavailable for model $actual_model. $error_message Try a different model or retry later."
             else
@@ -1965,7 +2174,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             break
         end
 
-        _backend_last_response_model[] = turn_model
+        _backend_last_response_model[] = served_model
         _backend_last_reported_model[] = string(something(get(data, "model", nothing), ""))
         _backend_last_response_provider[] = provider
         _backend_last_response_status[] = "confirmed"
@@ -1991,7 +2200,6 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         end
         if !isempty(strip(chunk_reason))
             reasoning_accum *= chunk_reason
-            _ws_send(ws, JSON.json(Dict("type"=>"thinking", "text"=>chunk_reason, "delta"=>true)))
             log_cognitive_thought("🧠 Reasoning chunk: $(length(chunk_reason)) chars")
             _db_write_reasoning("api_loop:iter_$loop_iter", String(chunk_reason), turn_model, string(engine.current_agent_name))
         end
@@ -2053,13 +2261,14 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 end
                 res, elapsed = _execute_tool_call(ws, engine, tc_name, tc_args; loop_iter=loop_iter)
                 last_tool_name_used = tc_name; last_tool_elapsed_used = elapsed
+                haskey(res, "error") && (think_level = "high")   # something broke: think harder
                 # Append tool result with the EXACT same tc_id — this is the roundtrip
                 push!(oai_messages, Dict("role"=>"tool","tool_call_id"=>tc_id,"content"=>JSON.json(res)))
             end
         elseif haskey(msg,"content") && !isnothing(msg["content"])
             reply_txt = string(msg["content"])
             final_reply *= reply_txt
-            push!(history, Dict("role"=>"model","parts"=>[Dict("text"=>reply_txt)]))
+            push!(history, Dict("role"=>"model","agent"=>string(engine.current_agent_name),"parts"=>[Dict("text"=>reply_txt)]))
             out = Dict("type"=>"spark","text"=>reply_txt)
             _ws_send(ws, JSON.json(out)); log_ws_message_out(out)
             log_cognitive_thought("Generated response ($(length(reply_txt)) chars)")
@@ -2161,6 +2370,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             "mpf_state"       => string(get(get(snapshot,"mpf_state_profile",Dict{String,Any}()),"label","—")),
             "drift_pressure"  => drift_p,
             "stability_score" => round(engine.stability_score; digits=3),
+            "temperature"     => round(temp; digits=2),
+            "top_p"           => round(top_p; digits=2),
+            "emotion"         => string(something(get(emotion, "label", nothing), "none")),
+            "thinking"        => think_level,
             "loop_count"      => Int(loop_iter),
             "last_tool"       => last_tool_name_used,
             "last_tool_ms"    => last_tool_elapsed_used,
@@ -2169,6 +2382,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             "elapsed_ms"      => elapsed_total,
         )
         _ws_send(ws, JSON.json(telem))
+        _broadcast(_build_mind_graph(engine))
     catch e
         @warn "Telemetry update push failed" exception=(e, catch_backtrace())
     end
@@ -2501,8 +2715,7 @@ function _handle_control_dispatch_request(stream, engine)
                     resp = _jl.chat_completion(backend, req_obj)
                     dispatch_result[] = resp.text
                 else
-                    gait = get(snapshot, "gait", _current_gear)
-                    dispatch_result[] = "Task processed locally by $agent_name in gait $gait."
+                    dispatch_error[] = "This endpoint only runs a tool by name. Send the goal as a chat message or from the Mission tab."
                 end
             end
 
@@ -2651,37 +2864,67 @@ Start the HTTP + WebSocket server. Blocks forever.
 # Cognitive topology, grounded in running JL Engine components.
 # This is a processing/architecture graph, not a neural activation map.
 function _build_mind_graph(engine)
-    agent = string(engine.current_agent_name)
-    nodes = [
-        Dict("id"=>"core",       "name"=>"JL Engine",       "type"=>"concept", "detail"=>"Live Julia-native behavioral middleware"),
-        Dict("id"=>"agent",      "name"=>agent,              "type"=>"goal",    "detail"=>"Active loaded agent"),
-        Dict("id"=>"signals",    "name"=>"Signal Scorer",    "type"=>"concept", "detail"=>"Classifies message-level signals"),
-        Dict("id"=>"behavior",   "name"=>"Behavior Grid",    "type"=>"state",   "detail"=>"Twenty-state behavioral control grid"),
-        Dict("id"=>"drift",      "name"=>"Drift Pressure",   "type"=>"state",   "detail"=>"Tracks conversational drift"),
-        Dict("id"=>"rhythm",     "name"=>"Rhythm Engine",    "type"=>"state",   "detail"=>"Controls response cadence and gait"),
-        Dict("id"=>"aperture",   "name"=>"Emotional Aperture","type"=>"state",  "detail"=>"Shapes temperature and sampling controls"),
-        Dict("id"=>"memory",     "name"=>"Hybrid Memory",   "type"=>"memory",  "detail"=>"Persistent SQLite-backed context"),
-        Dict("id"=>"backend",    "name"=>"LLM Backend",     "type"=>"concept", "detail"=>"Configured model: " * string(_current_model) * "; a model response has not been verified"),
-        Dict("id"=>"tools",      "name"=>"BYTE Tools",      "type"=>"tool",    "detail"=>"Tool dispatch; tool forging disabled in this test environment"),
-        Dict("id"=>"browser",    "name"=>"Web UI",          "type"=>"concept", "detail"=>"Local HTTP/WebSocket interface"),
-        Dict("id"=>"a2a",        "name"=>"A2A Bridge",      "type"=>"tool",    "detail"=>"Local agent-to-agent HTTP interface"),
-        Dict("id"=>"autopilot",  "name"=>"Autopilot",       "type"=>"goal",    "detail"=>"Autonomous loops disabled for this smoke test"),
-        Dict("id"=>"live",       "name"=>"Awaiting first turn", "type"=>"state", "detail"=>"Live state will update whenever the cognitive callback processes a turn")
-    ]
-    pairs = [
-        ("agent","core"), ("browser","core"), ("core","signals"),
-        ("signals","behavior"), ("behavior","drift"), ("drift","rhythm"),
-        ("rhythm","aperture"), ("aperture","backend"), ("memory","core"),
-        ("backend","tools"), ("core","a2a"), ("core","autopilot"),
-        ("core","live"), ("tools","memory")
-    ]
-    links = [Dict("source"=>a,"target"=>b) for (a,b) in pairs]
-    return Dict("type"=>"mind_graph", "nodes"=>nodes, "links"=>links,
-                "source"=>"live_engine_topology", "timestamp"=>string(Dates.now(Dates.UTC)))
+    me = string(engine.current_agent_name)
+    nodes = Any[]; links = Any[]
+    add(id, name, kind; detail="", size=1.0, from=nothing) = begin
+        push!(nodes, Dict("id"=>id, "name"=>name, "type"=>kind, "detail"=>detail, "size"=>size))
+        from === nothing || push!(links, Dict("source"=>from, "target"=>id))
+    end
+    rows(sql) = try
+        db = _state[:db]
+        db === nothing ? DataFrame() : DBInterface.execute(db, sql) |> DataFrame
+    catch e
+        @warn "Mind graph query failed" exception=e
+        DataFrame()
+    end
+    card = engine.current_agent_data
+    identity = get(card, "identity", Dict{String,Any}())
+    add("agent", me, "agent"; size=9.0, detail=string(get(identity, "description", get(identity, "role", ""))))
+    add("model", last(split(string(_current_model), '/')), "model"; size=4.0, from="agent", detail=string(_current_model))
+    add("moods", "Moods", "mood"; size=3.0, from="agent", detail="The emotions on this agent's card")
+    for entry in something(get(card, "emotion_palette", nothing), Any[])
+        entry isa AbstractDict || continue
+        label = string(get(entry, "label", get(entry, "id", "?")))
+        add("mood:" * label, label, "mood"; from="moods", detail=string(get(entry, "style", "")),
+            size=0.8 + 1.6 * something(tryparse(Float64, string(get(entry, "intensity", 0.5))), 0.5))
+    end
+    add("tools", "Tools", "tool"; size=3.0, from="agent", detail="Sized by how often each one has been used")
+    used = Dict(string(r.tool_name) => Int(r.n) for r in eachrow(rows("SELECT tool_name, COUNT(*) AS n FROM tool_usage_log GROUP BY tool_name")))
+    forged = Set(string(get(d, "name", "")) for d in DYNAMIC_SCHEMA)
+    for name in sort!(collect(union(keys(TOOL_MAP), keys(used))))
+        n = get(used, name, 0)
+        add("tool:" * name, name, name in forged ? "forged" : "tool"; from="tools", size=0.7 + min(4.0, log2(1 + n)),
+            detail=(name in forged ? "Forged by an agent. " : "") * (n == 0 ? "Never used yet" : "Used $n time$(n == 1 ? "" : "s")"))
+    end
+    add("memory", "Memory", "memory"; size=3.0, from="agent", detail="What the engine has saved")
+    for r in eachrow(rows("SELECT agent, COUNT(*) AS n FROM conversation_turns GROUP BY agent"))
+        who = isempty(string(r.agent)) ? "unknown" : string(r.agent)
+        add("chat:" * who, "Chats with " * who, "memory"; from="memory", size=0.7 + min(3.5, log2(1 + Int(r.n))), detail="$(r.n) saved")
+    end
+    for r in eachrow(rows("SELECT tag, COUNT(*) AS n FROM memory GROUP BY tag ORDER BY n DESC LIMIT 20"))
+        add("note:" * string(r.tag), string(r.tag), "memory"; from="memory", size=0.7 + min(3.0, log2(1 + Int(r.n))), detail="$(r.n) notes")
+    end
+    add("agents", "Others", "agent"; size=2.5, from="agent", detail="Everyone else on the roster")
+    for name in sort!(collect(keys(engine.mpf_profiles)))
+        name == me || add("other:" * name, name, "agent"; from="agents", size=1.8, detail="Pick them from the name dropdown")
+    end
+    return Dict("type"=>"mind_graph", "nodes"=>nodes, "links"=>links, "agent"=>me)
 end
 
 function serve(engine; host::String="127.0.0.1", port::Int=8081)
     _runtime_ui_url[] = "http://$host:$port/"
+    if isfile(_active_agent_file())
+        saved = strip(read(_active_agent_file(), String))
+        isempty(saved) || Main.JLEngine.set_agent!(engine, String(saved)) || @warn "Saved agent not found" saved
+    end
+    _browser_listen!()
+    # The saved model wins over the default baked in at compile time.
+    try
+        saved_model = get(Main.JLEngine.get_config_dict(), "current_model", "")
+        _valid_backend_model(saved_model) && _set_backend_model!(saved_model)
+    catch e
+        @warn "Could not restore the saved model" exception=e
+    end
     println("⚡ BYTE serving on $host:$port")
     log_event("server_start", Dict{String,Any}("host"=>host, "port"=>port))
     _db_start_session(_session_id[])
@@ -2716,6 +2959,7 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                 log_event("ws_connect", Dict{String,Any}())
                 _ws_send(ws, _backend_state_payload())
                 _ws_send(ws, _build_mind_graph(engine))
+                _ws_send(ws, JSON.json(Dict("type"=>"agent_active", "agent"=>string(engine.current_agent_name))))
                 history = _load_recent_conversation_history()
                 # WEBULA_ORDERED_WS_QUEUE_V1
                 # Never silently discard follow-up builder, model or graph
@@ -2748,6 +2992,12 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                 try
                     for msg in ws
                         raw_msg = String(msg)
+                        # Browser clicks and typing skip the queue (so they work while an agent
+                        # is talking) and skip the session log (they can hold passwords).
+                        if startswith(raw_msg, "{\"type\":\"browser\"")
+                            put!(_BROWSER_INBOX, raw_msg)
+                            continue
+                        end
                         append_session_event("ws_in_full", Dict{String,Any}("bytes"=>ncodeunits(raw_msg), "message"=>raw_msg))
                         is_stop = try
                             parsed = JSON.parse(raw_msg)

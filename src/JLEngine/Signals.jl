@@ -261,3 +261,16 @@ function infer_gait(signals::TurnSignals)
     intensity < 0.20 && return "idle"
     return "walk"
 end
+
+const _BUILD_WORDS = r"\b(fix|debug|build|implement|refactor|rewrite|revamp|design|architect\w*|forge|optimi[sz]e|error|bug|broken|crash\w*|stack ?trace)\b|\b(make|write|whip|create|cook|give)\b.{0,40}\b(tool|script|app|code|function|game|page|program|module)\b"i
+
+"""
+    thinking_level(signals, text) -> "low" | "medium" | "high"
+
+How hard this message deserves to be thought about.
+"""
+function thinking_level(signals::TurnSignals, text::AbstractString)
+    (signals.confusion >= 0.58 || occursin("```", text) || occursin(_BUILD_WORDS, text)) && return "high"
+    (signals.directive || length(split(text)) > 40) && return "medium"
+    return "low"
+end

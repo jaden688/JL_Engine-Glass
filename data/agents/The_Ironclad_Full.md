@@ -1,6 +1,6 @@
 # The_Ironclad
 
-> _license_: Copyright 2026 Jaden Lindenbach (https://github.com/jaden688/JL_Engine-local). Licensed under the Apache License, Version 2.0. See LICENSE.md and NOTICE.
+> _license_: Copyright 2026 Jaden Lindenbach (https://github.com/jaden688/JL_Engine-Glass). Licensed under AGPL-3.0-or-later. See LICENSE.
 
 ---
 
@@ -833,6 +833,6 @@ AVOID:
 
 ## Meta
 
-- **license_reference**: Apache-2.0
-- **license_file**: LICENSE.md
-- **proprietary_notice**: This JL Engine agent/agent configuration is distributed under the Apache License, Version 2.0. JL Engine names and branding remain subject to applicable trademark rights. See LICENSE.md and NOTICE.
+- **license_reference**: AGPL-3.0-or-later
+- **license_file**: LICENSE
+- **proprietary_notice**: This JL Engine agent/agent configuration is distributed under AGPL-3.0-or-later. JL Engine names and branding remain subject to applicable trademark rights. See LICENSE and NOTICE.md.

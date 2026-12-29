@@ -71,7 +71,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
     ),
     Dict(
         "name" => "execute_code",
-        "description" => "Execute a self-contained snippet of Julia or Python code and return stdout. Set language explicitly; if omitted, obvious Python imports/defs are inferred as Python.",
+        "description" => "Execute a self-contained snippet of Julia or Python code in a separate process and return stdout. The live engine and forged tools are not in there: call a forged tool by its own name instead. Set language explicitly; if omitted, obvious Python imports/defs are inferred as Python.",
         "parameters" => Dict(
             "type" => "OBJECT",
             "properties" => Dict(
@@ -161,18 +161,19 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
     ),
     Dict(
         "name" => "playwright_interact",
-        "description" => "Full browser automation — click, fill, type, submit, read, screenshot, evaluate JS. Use this to interact with any website: log in, fill forms, post content, click buttons. Extends browse_url with write actions. Supply a url to navigate first, then an actions array.",
+        "description" => "Full browser automation — click, fill, type, submit, read, screenshot, evaluate JS. Use this to interact with any website: log in, fill forms, post content, click buttons. The user watches this browser live in the Browser tab, and your tab stays open between calls. Supply a url to navigate first, then an actions array.",
         "parameters" => Dict(
             "type" => "OBJECT",
             "properties" => Dict(
                 "url" => Dict("type" => "STRING", "description" => "URL to navigate to first (optional if page already open via actions)"),
+                "use_current_tab" => Dict("type" => "BOOLEAN", "description" => "true = work on the page the user has on screen ('this page'). false = your own tab."),
                 "actions" => Dict(
                     "type" => "ARRAY",
                     "description" => "Ordered list of browser actions to perform",
                     "items" => Dict(
                         "type" => "OBJECT",
                         "properties" => Dict(
-                            "type"       => Dict("type" => "STRING", "description" => "Action type: goto | click | fill | type | press | wait | wait_for | read | screenshot | evaluate | select"),
+                            "type"       => Dict("type" => "STRING", "description" => "Action type: goto | click | fill | type | press | wait | wait_for | read | links | screenshot | evaluate | select"),
                             "selector"   => Dict("type" => "STRING", "description" => "CSS selector or XPath for the target element"),
                             "value"      => Dict("type" => "STRING", "description" => "Value to fill/type/press/evaluate/goto"),
                             "timeout_ms" => Dict("type" => "INTEGER", "description" => "Max wait in milliseconds (default 5000)")

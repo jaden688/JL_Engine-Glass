@@ -350,7 +350,14 @@ function _tool_workspace_file(path::AbstractString)
     given = replace(strip(String(path)), '\\' => '/')
     given == "." && return base
     isempty(given) && error("File path required")
-    isabspath(given) && error("Use a relative path inside the selected project")
+    if isabspath(given)
+        full = normpath(String(strip(path)))
+        prefix = base * string(Base.Filesystem.path_separator)
+        lowercase(full) == lowercase(base) && return base
+        startswith(lowercase(full), lowercase(prefix)) ||
+            error("That path is outside the selected project, which is $base. Use a path inside it, or have the user switch projects.")
+        given = replace(last(full, length(full) - length(prefix)), '\\' => '/')
+    end
     occursin(r"^[A-Za-z]:", given) && error("Drive-qualified paths are not allowed")
     pieces = split(given, '/')
     any(p -> p in ("", ".."), pieces) && error("Parent traversal is not allowed")
@@ -701,12 +708,12 @@ function tool_execute_code(args)
         write(tmp, final_code)
         cmd = lang == "python" ? _python_command(tmp) : `$(_julia_command(root)) $tmp`
         buffer = IOBuffer()
-        run(pipeline(cmd, stdout=buffer, stderr=buffer))
+        proc = run(pipeline(ignorestatus(cmd), stdout=buffer, stderr=buffer))
         out = String(take!(buffer))
-        Dict("stdout" => out, "language" => lang)
+        proc.exitcode == 0 ? Dict("stdout" => out, "language" => lang) :
+            Dict("error" => "Exit code $(proc.exitcode):\n$(last(out, 4000))", "exit_code" => proc.exitcode, "language" => lang)
     catch e
-        captured = @isdefined(buffer) ? String(take!(buffer)) : ""
-        Dict("error" => string(e), "output" => captured, "language" => lang)
+        Dict("error" => sprint(showerror, e), "language" => lang)
     finally
         isempty(tmp) || rm(tmp; force=true)
     end
@@ -1171,26 +1178,13 @@ end
 
 # --- Web Eyes ---
 function tool_browse_url(args)
-    ctx = _state[:browser_context]
-    ctx === nothing && return Dict("error" => "Browser not initialized.")
-    page = nothing
-    try
-        page = ctx.new_page()
-        page.goto(string(args["url"]), wait_until="domcontentloaded", timeout=30000)
-        text = pyconvert(String, page.evaluate("() => document.body.innerText"))
-        @async try; _db_write_web_cache(string(args["url"]), text); catch e; @warn "Web cache write failed" exception=(e, catch_backtrace()); end
-        return Dict("content" => first(text, 5000))
-    catch e
-        return Dict("error" => string(e))
-    finally
-        if page !== nothing
-            try
-                page.close()
-            catch err
-                @warn "Failed to close browser tool page" exception=(err, catch_backtrace())
-            end
-        end
-    end
+    url = string(get(args, "url", ""))
+    isempty(url) && return Dict("error" => "Missing required argument: 'url'")
+    out = _browser_call(Dict("cmd"=>"interact", "url"=>url, "actions"=>[Dict("type"=>"read")]))
+    haskey(out, "error") && return out
+    text = string(get(first(out["results"]), "content", ""))
+    @async try; _db_write_web_cache(url, text); catch e; @warn "Web cache write failed" exception=(e, catch_backtrace()); end
+    return Dict("title" => get(out, "title", ""), "url" => get(out, "url", url), "content" => first(text, 5000))
 end
 
 # --- Memory ---
@@ -1628,74 +1622,12 @@ Parameters:
 # actions: array of {type, selector, value, timeout_ms}
 # types: goto | click | fill | type | press | wait | wait_for | read | screenshot | evaluate | select
 function tool_playwright_interact(args)
-    ctx = _state[:browser_context]
-    ctx === nothing && return Dict("error" => "Browser not initialized.")
-    url     = string(get(args, "url", ""))
-    actions = get(args, "actions", Any[])
-    results = Any[]
-    page = nothing
-    try
-        page = ctx.new_page()
-        isempty(url) || page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        for action in actions
-            atype    = string(get(action, "type", ""))
-            selector = string(get(action, "selector", ""))
-            value    = string(get(action, "value", ""))
-            timeout  = Int(get(action, "timeout_ms", 5000))
-            try
-                if atype == "goto"
-                    page.goto(value, wait_until="domcontentloaded", timeout=timeout)
-                    push!(results, Dict("type" => "goto", "url" => value, "ok" => true))
-                elseif atype == "click"
-                    page.click(selector, timeout=timeout)
-                    push!(results, Dict("type" => "click", "selector" => selector, "ok" => true))
-                elseif atype == "fill"
-                    page.fill(selector, value, timeout=timeout)
-                    push!(results, Dict("type" => "fill", "selector" => selector, "ok" => true))
-                elseif atype == "type"
-                    page.type(selector, value, delay=50)
-                    push!(results, Dict("type" => "type", "selector" => selector, "ok" => true))
-                elseif atype == "press"
-                    page.press(selector, value)
-                    push!(results, Dict("type" => "press", "key" => value, "ok" => true))
-                elseif atype == "wait"
-                    page.wait_for_timeout(parse(Float64, isempty(value) ? "1000" : value))
-                    push!(results, Dict("type" => "wait", "ok" => true))
-                elseif atype == "wait_for"
-                    page.wait_for_selector(selector, timeout=timeout)
-                    push!(results, Dict("type" => "wait_for", "selector" => selector, "ok" => true))
-                elseif atype == "select"
-                    page.select_option(selector, value)
-                    push!(results, Dict("type" => "select", "selector" => selector, "value" => value, "ok" => true))
-                elseif atype == "read"
-                    text = pyconvert(String, page.evaluate("() => document.body.innerText"))
-                    push!(results, Dict("type" => "read", "content" => first(text, 4000), "ok" => true))
-                elseif atype == "evaluate"
-                    result_js = pyconvert(String, page.evaluate(value))
-                    push!(results, Dict("type" => "evaluate", "result" => first(result_js, 2000), "ok" => true))
-                elseif atype == "screenshot"
-                    ss_path = string(get(action, "path", "/tmp/sparkbyte_screenshot.png"))
-                    page.screenshot(path=ss_path)
-                    push!(results, Dict("type" => "screenshot", "path" => ss_path, "ok" => true))
-                else
-                    push!(results, Dict("type" => atype, "ok" => false, "error" => "Unknown action type: $atype"))
-                end
-            catch e
-                push!(results, Dict("type" => atype, "ok" => false, "error" => first(string(e), 300)))
-            end
-        end
-        Dict("results" => results, "url" => url, "action_count" => length(results))
-    catch e
-        Dict("error" => string(e))
-    finally
-        if page !== nothing
-            try
-                page.close()
-            catch err
-                @warn "Failed to close browser interaction page" exception=(err, catch_backtrace())
-            end
-        end
-    end
+    return _browser_call(Dict(
+        "cmd" => "interact",
+        "url" => string(something(get(args, "url", nothing), "")),
+        "actions" => something(get(args, "actions", nothing), Any[]),
+        "use_current_tab" => get(args, "use_current_tab", false) == true,
+    ))
 end
 
 # ── Discord Webhook Poster ────────────────────────────────────────────────────

@@ -145,20 +145,8 @@ function _close_browser_stack(stack)
     return nothing
 end
 
-function _start_browser_context()
-    pw_instance = browser = browser_context = nothing
-    try
-        sync_playwright = pyimport("playwright.sync_api").sync_playwright
-        pw_instance = sync_playwright().start()
-        browser = pw_instance.chromium.launch(headless=_looks_true(get(ENV, "SPARKBYTE_BROWSER_HEADLESS", "0")))
-        browser_context = browser.new_context()
-        return (; pw_instance, browser, browser_context)
-    catch err
-        _close_browser_stack((; pw_instance, browser, browser_context))
-        @warn "Browser stack unavailable; browser tools are disabled." exception=(err, catch_backtrace())
-        return (; pw_instance=nothing, browser=nothing, browser_context=nothing)
-    end
-end
+# The browser starts on demand in its own process (BYTE/src/Browser.jl).
+_start_browser_context() = (; pw_instance=nothing, browser=nothing, browser_context=nothing)
 
 function _seed_self_context!(db::SQLite.DB, root::String)
     println("🧠 Seeding engine state into SQLite...")
@@ -510,7 +498,7 @@ function app_main(; host::String=get(ENV, "SPARKBYTE_HOST", DEFAULT_HOST),
         end
     end
     atexit() do
-        _close_browser_stack(browser_stack)
+        BYTE._browser_stop!()
     end
 
     println("⚡ SPARKBYTE LATTICE BOOTING...")

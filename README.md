@@ -1,10 +1,22 @@
-# JL Engine — SparkByte Omni
+# JL Engine
 
 > A Julia-native AI agent engine with a real-time behavioral control layer. Not a chatbot wrapper — a middleware system that models conversation state as a dynamic behavioral machine before any LLM ever sees your message.
 
-**Live UI:** `http://127.0.0.1:8081` &nbsp;|&nbsp; **Entry:** `julia sparkbyte.jl` &nbsp;|&nbsp; **Repo:** `github.com/jaden688/JL_Engine-local`
+**Live UI:** `http://127.0.0.1:8081` &nbsp;|&nbsp; **Entry:** `julia sparkbyte.jl` &nbsp;|&nbsp; **Repo:** `github.com/jaden688/JL_Engine-Glass`
 
 ---
+
+![The engine with SparkByte loaded and the Mind tab open](docs/ui.jpg)
+
+## What the screen does
+
+- **The room is the agent.** Colour, light and motion follow whoever is loaded and how they feel. The name is the dropdown.
+- **The card drives the model.** Resting looseness (`engine_alignment.state_modulation_profile.baseline_openness`), the live emotion and the conversation set temperature and top_p. Thinking effort changes with the message and is matched to what each OpenRouter model accepts.
+- **Each agent keeps its own conversation**, so one agent's voice never leaks into another's.
+- **Browser** is a real Chrome shared by you and the agents. They can use any site you sign in to there.
+- **Mission** hands the loaded agent a goal and shows each step.
+- **Mind** maps the agent's moods, tools and memories as they are used.
+- **Busy free models** are retried, then a free backup takes the turn and says so.
 
 ## Architecture Overview
 
@@ -253,16 +265,17 @@ Switch in chat: `/gear SparkByte` &nbsp;|&nbsp; Switch in code: `set_agent!(engi
 
 ## Quick Start
 
-```powershell
-# Local (full host access — recommended for dev)
-cd "C:\Users\J_lin\Desktop\JL_Engine (3)\jl-vs\vscode-main\copilot-separate-leopard"
-julia --project=. start.jl
-# Open http://127.0.0.1:8081
+Needs Julia 1.11 or newer, Python 3.12 and Chrome or Edge.
 
-# Docker (containerized deploy)
-docker compose up -d
-# Open http://localhost:8081
+```powershell
+git clone https://github.com/jaden688/JL_Engine-Glass
+cd JL_Engine-Glass
+python -m pip install playwright pywinpty   # the Browser tab and the PowerShell tab
+julia --project=. start.jl
+# Open http://127.0.0.1:8081, then type /key followed by your OpenRouter key
 ```
+
+Docker: `docker compose up -d`, then open http://localhost:8081
 
 **Environment variables:**
 ```powershell
@@ -330,3 +343,7 @@ Julian hunt-task → quarry DB → forge-skill → SparkByte forge_new_tool → 
 ```
 
 > Monorepo merge in progress — Julian will live at `julian/` inside this repo.
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE). Third-party notices are in [NOTICE.md](NOTICE.md). Imported character cards keep their original creators' terms.

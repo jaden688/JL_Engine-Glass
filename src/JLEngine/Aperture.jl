@@ -86,6 +86,7 @@ function update_from_signals!(
     conversation_pacing::Real=0.5,
     memory_density::Real=0.0,
     aperture_bias::Real=0.0,
+    baseline_openness=nothing,
 )
     behavior_intensity = behavior_state isa BehaviorState ? behavior_state.expressiveness : 0.5
     signal_payload = Dict{String, Any}(
@@ -100,6 +101,7 @@ function update_from_signals!(
         "gait_range" => _map_gait_to_range(gait),
         "rhythm_variability" => _map_rhythm_to_variability(rhythm),
         "aperture_bias" => Float64(aperture_bias),
+        "baseline_openness" => baseline_openness,
     )
 
     computed = _compute(aperture, signal_payload)
@@ -193,6 +195,10 @@ function _compute(aperture::EmotionalAperture, signals::AbstractDict)
         _float_or(get(signals, "drift_pressure", 0.0), 0.0) * 0.20
     )
 
+    # The card owns where the agent rests; the conversation swings it from there.
+    # 0.20 is what an ordinary, low-key message scores.
+    resting = get(signals, "baseline_openness", nothing)
+    resting === nothing || (score = _float_or(resting, 0.7) + 0.6 * (score - 0.20))
     score += _float_or(get(signals, "aperture_bias", 0.0), 0.0)
     score += _float_or(get(signals, "drift_bias", 0.0), 0.0)
     score += aperture.drift_bias
@@ -208,8 +214,24 @@ function _compute(aperture::EmotionalAperture, signals::AbstractDict)
     return Dict{String, Any}(
         "score" => score,
         "mode" => mode,
-        "modifiers" => APERTURE_MODIFIERS[mode],
+        "modifiers" => merge(Dict{String, Any}(APERTURE_MODIFIERS[mode]), Dict{String, Any}(
+            "temperature" => _dial(score, "temperature"),
+            "top_p" => _dial(score, "top_p"),
+        )),
     )
+end
+
+# Glide between the five aperture modes instead of jumping from one to the next.
+const _DIAL_POINTS = ((0.06, "CLOSED"), (0.20, "GUARDED"), (0.415, "BALANCED"), (0.665, "OPEN"), (0.89, "WIDE_OPEN"))
+function _dial(score::Real, key::String)
+    s = clamp(Float64(score), _DIAL_POINTS[1][1], _DIAL_POINTS[end][1])
+    for i in 1:length(_DIAL_POINTS)-1
+        (lo, a), (hi, b) = _DIAL_POINTS[i], _DIAL_POINTS[i + 1]
+        s <= hi || continue
+        from, to = APERTURE_MODIFIERS[a][key], APERTURE_MODIFIERS[b][key]
+        return round(from + (to - from) * (s - lo) / (hi - lo); digits=3)
+    end
+    return APERTURE_MODIFIERS["WIDE_OPEN"][key]
 end
 
 function _derive_focus_overload(signals::AbstractDict)

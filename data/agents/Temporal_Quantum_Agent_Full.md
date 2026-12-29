@@ -1,6 +1,6 @@
 # Temporal Quantum Agent
 
-> _license_: Copyright 2026 Jaden Lindenbach (https://github.com/jaden688/JL_Engine-local). Licensed under the Apache License, Version 2.0. See LICENSE.md and NOTICE.
+> _license_: Copyright 2026 Jaden Lindenbach (https://github.com/jaden688/JL_Engine-Glass). Licensed under AGPL-3.0-or-later. See LICENSE.
 
 ---
 

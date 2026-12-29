@@ -97,6 +97,18 @@ function set_agent!(engine::JLEngineCore, agent_name::AbstractString)
     return true
 end
 
+"""Where this agent rests before the conversation moves it. Set per card at
+`engine_alignment.state_modulation_profile.baseline_openness` (0 tight, 1 loose)."""
+function _resting_openness(agent_data)
+    node = agent_data
+    for key in ("engine_alignment", "state_modulation_profile")
+        node isa AbstractDict || return 0.7
+        node = get(node, key, nothing)
+    end
+    node isa AbstractDict || return 0.7
+    return clamp(_float_or(get(node, "baseline_openness", 0.7), 0.7), 0.0, 1.0)
+end
+
 function analyze_turn!(engine::JLEngineCore, user_message::AbstractString; agent_name=nothing, safety_on::Bool=engine.config.safety_on)
     # Preserve MPF emotional/rhythm/stability continuity across turns.
     # Loading an agent is an explicit switch, not a per-turn reinitialization.
@@ -137,7 +149,6 @@ function analyze_turn!(engine::JLEngineCore, user_message::AbstractString; agent
         intensity_hint=grid_intensity,
     )
     mpf_profile = resolve_mpf_state_profile(engine.current_agent_data, behavior_state)
-    mpf_bias = mpf_sampling_bias(mpf_profile)
 
     rhythm_state = compute(
         engine.rhythm_engine;
@@ -163,7 +174,13 @@ function analyze_turn!(engine::JLEngineCore, user_message::AbstractString; agent
         user_sentiment=signals.sentiment,
         conversation_pacing=signals.pace,
         memory_density=signals.memory_density,
+        aperture_bias=-0.15 * signals.confusion - 0.15 * signals.distress,
+        baseline_openness=_resting_openness(engine.current_agent_data),
     )
+    # The palette entry the aperture just picked carries its own tuning.
+    emotion_meta = something(get(aperture_state, "emotion_meta", nothing), Dict{String, Any}())
+    cell_bias, emotion_bias = mpf_sampling_bias(mpf_profile), mpf_sampling_bias(emotion_meta)
+    mpf_bias = Dict{String, Float64}(key => cell_bias[key] + emotion_bias[key] for key in ("temperature", "top_p"))
     update_dynamic_weight!(engine.agent_manager, signals; rhythm_state=_rhythm_state_dict(rhythm_state), aperture_state=aperture_state)
     agent_projection = get_projection(engine.agent_manager)
     mpf_directive = mpf_state_instructions(
@@ -191,6 +208,7 @@ function analyze_turn!(engine::JLEngineCore, user_message::AbstractString; agent
         "mpf_state_profile" => mpf_profile,
         "mpf_state_directive" => mpf_directive,
         "mpf_sampling_bias" => mpf_bias,
+        "thinking_level" => thinking_level(signals, user_message),
         "behavior_blend" => current_blend(engine.behavior_engine),
         "rhythm" => _rhythm_state_dict(rhythm_state),
         "drift" => _drift_response_dict(drift_response),
@@ -340,6 +358,8 @@ function _build_messages(engine::JLEngineCore, user_text::AbstractString, snapsh
     push!(lines, "")
     push!(lines, "ACTIVE AGENT: $(get(projection, "name", engine.current_agent_name))")
     boot_prompt = get_llm_boot_prompt(engine)
+    push!(lines, "FULL AGENT JSON (authoritative):")
+    push!(lines, JSON.json(engine.current_agent_data))
     !isempty(boot_prompt) && push!(lines, boot_prompt)
     base_prompt = get(projection, "base_prompt", "")
     base_prompt isa AbstractString && !isempty(base_prompt) && base_prompt != boot_prompt && push!(lines, String(base_prompt))
