@@ -63,7 +63,8 @@ function _browser_start!()
             end
             _broadcast(Dict("type"=>"browser_closed"))
         end
-        timedwait(() -> _BROWSER_READY[] || !process_running(proc), 40)
+        # Usually ready in seconds. On a PC with no Chrome or Edge the first start downloads one.
+        timedwait(() -> _BROWSER_READY[] || !process_running(proc), 300)
         if !_BROWSER_READY[]
             process_running(proc) && kill(proc)
             why = try strip(last(readlines(log_file))) catch; "no details" end

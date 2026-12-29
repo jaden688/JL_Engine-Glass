@@ -48,7 +48,10 @@ foreach ($extra in '.github', '.claude', 'web', 'test', 'tests', 'packaging', 'D
 Copy-Item "$PSScriptRoot\Manifest.toml" "$stage\Manifest.toml"
 
 Step 'Julia'
-Copy-Tree $JuliaRoot "$stage\runtime" @("$JuliaRoot\include", "$JuliaRoot\share\doc", "$JuliaRoot\share\man", "$JuliaRoot\share\julia\test")
+Copy-Tree $JuliaRoot "$stage\runtime" @("$JuliaRoot\include", "$JuliaRoot\share\doc", "$JuliaRoot\share\man")
+# Julia's own tests aren't needed, except testhelpers: if a PC ever turns down the shipped
+# REPL cache, Julia rebuilds it from FakePTYs.jl in there, and the engine can't load without REPL.
+Get-ChildItem "$stage\runtime\share\julia\test" -Force | Where-Object { $_.Name -ne 'testhelpers' } | Remove-Item -Recurse -Force
 
 Step 'Python and its packages'
 Copy-Tree $PythonRoot "$stage\python" @("$PythonRoot\Lib\site-packages", "$PythonRoot\Lib\test", "$PythonRoot\Doc", "$PythonRoot\Tools", "$PythonRoot\Scripts", '__pycache__')
