@@ -1,6 +1,7 @@
 # The browser and the terminal
 playwright==1.66.1
-pywinpty
+pywinpty; sys_platform == "win32"
+ptyprocess; sys_platform != "win32"
 # What agents are told they can use in execute_code
 pillow
 numpy
@@ -9,4 +10,4 @@ matplotlib
 requests
 httpx
 psutil
-pywin32
+pywin32; sys_platform == "win32"

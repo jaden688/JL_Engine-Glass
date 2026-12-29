@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# JL Engine for Linux: starts the bundled engine, waits for it, and opens the window.
+# Everything comes from this folder; whatever Julia or Python the PC has is left alone.
+#   jl-engine            start (or bring up the window if it's already running)
+#   jl-engine --prepare  compile the engine once, used by install.sh
+#   jl-engine --stop     shut the engine down
+set -u
+APP="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HOME_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/jl-engine"
+LOG="$HOME_DIR/engine.log"; PIDFILE="$HOME_DIR/engine.pid"; PORTFILE="$HOME_DIR/engine.port"
+PY="$APP/python/bin/python3"
+RESTART_CODE=75   # the engine exits with this when its Restart button is pressed
+mkdir -p "$HOME_DIR/data"
+
+engine_env() {
+  unset PYTHONHOME PYTHONPATH JULIA_PROJECT JULIA_LOAD_PATH JULIA_CPU_TARGET
+  export PATH="$APP/python/bin:${PATH:-/usr/bin:/bin}"
+  export JULIA_DEPOT_PATH="$APP/depot:" JULIA_CONDAPKG_BACKEND=Null
+  export JULIA_PYTHONCALL_EXE="$PY" SPARKBYTE_PYTHON="$PY" PYTHONNOUSERSITE=1
+  export SPARKBYTE_ROOT="$APP" SPARKBYTE_STATE_DIR="$HOME_DIR/data" SPARKBYTE_SKIP_PKG_INSTANTIATE=1
+  export SPARKBYTE_LAUNCH_BROWSER=0 SPARKBYTE_HOST=127.0.0.1 SPARKBYTE_PORT="$1" A2A_PORT="$(( $1 + 1 ))"
+  export JL_ENGINE_LAUNCHER=1
+}
+julia_run() { "$APP/runtime/bin/julia" --startup-file=no "--project=$APP" "$@"; }
+healthy() { "$PY" -I -c "import sys,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % sys.argv[1], timeout=2)" "$1" 2>/dev/null; }
+free_port() { "$PY" -I -c "
+import socket
+for p in range(8081, 8181, 2):
+    try:
+        for q in (p, p + 1):
+            s = socket.socket(); s.bind(('127.0.0.1', q)); s.close()
+        print(p); break
+    except OSError: pass"; }
+say() { command -v notify-send >/dev/null && notify-send "JL Engine" "$1"; echo "$1" >&2; }
+open_window() {
+  local url="http://127.0.0.1:$1/"
+  for b in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge brave-browser; do
+    if command -v "$b" >/dev/null; then nohup "$b" --app="$url" >/dev/null 2>&1 & return; fi
+  done
+  if command -v xdg-open >/dev/null; then nohup xdg-open "$url" >/dev/null 2>&1 & return; fi
+  echo "Open $url in your browser."
+}
+
+case "${1:-}" in
+  --prepare)
+    engine_env 8081
+    julia_run -e 'using JLEngine' </dev/null >"$LOG" 2>&1; exit $? ;;
+  --stop)
+    [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; rm -f "$PIDFILE"; exit 0 ;;
+esac
+
+# Already running: just bring the window up.
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && healthy "$(cat "$PORTFILE")"; then
+  open_window "$(cat "$PORTFILE")"; exit 0
+fi
+
+ENGINE=""
+trap '[ -n "$ENGINE" ] && kill "$ENGINE" 2>/dev/null; rm -f "$PIDFILE"; exit 0' INT TERM
+while true; do
+  PORT="$(free_port)"; [ -n "$PORT" ] || { say "No free port between 8081 and 8180."; exit 1; }
+  ( engine_env "$PORT"; cd "$APP" && exec "$APP/runtime/bin/julia" --startup-file=no "--project=$APP" "$APP/start.jl" ) </dev/null >"$LOG" 2>&1 &
+  ENGINE=$!; echo "$ENGINE" >"$PIDFILE"; echo "$PORT" >"$PORTFILE"
+  echo "JL Engine is waking up on port $PORT (log: $LOG)"
+  until healthy "$PORT"; do kill -0 "$ENGINE" 2>/dev/null || break; sleep 0.5; done
+  kill -0 "$ENGINE" 2>/dev/null && { [ -n "${JL_ENGINE_NO_WINDOW:-}" ] || open_window "$PORT"; echo "Ready: http://127.0.0.1:$PORT/"; }
+  wait "$ENGINE"; CODE=$?
+  rm -f "$PIDFILE"
+  [ "$CODE" = "$RESTART_CODE" ] && continue
+  [ "$CODE" = 0 ] || say "The engine stopped on its own. The reason is in $LOG"
+  exit "$CODE"
+done

@@ -600,13 +600,16 @@ function _webula_terminal_close()
     return
 end
 function _webula_terminal_open(ws)
-    Sys.iswindows() || error("ConPTY is available only on Windows in this build.")
     _WEBULA_TERMINAL[] === nothing || _webula_terminal_close()
     # Load PythonCall lazily; the browser and startup should not import Python at boot.
-    winpty = pyimport("winpty")
     cwd = _webula_workspace_root(dirname(dirname(dirname(@__FILE__))))
-    proc = winpty.PtyProcess.spawn("powershell.exe -NoLogo -NoProfile",
-        cwd=cwd, dimensions=(24, 100))
+    proc = if Sys.iswindows()
+        pyimport("winpty").PtyProcess.spawn("powershell.exe -NoLogo -NoProfile", cwd=cwd, dimensions=(24, 100))
+    else
+        # Same calls as winpty (read, write, setwinsize, terminate), on a real Unix pty.
+        shell = something(Sys.which("bash"), Sys.which("sh"), "/bin/sh")
+        pyimport("ptyprocess").PtyProcessUnicode.spawn(pylist([shell, "-i"]), cwd=cwd, dimensions=(24, 100))
+    end
     _WEBULA_TERMINAL[] = proc
     _WEBULA_TERMINAL_OWNER[] = ws
     _ws_send(ws, Dict("type"=>"terminal_status","status"=>"started", "cwd"=>cwd))

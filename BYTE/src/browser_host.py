@@ -3,7 +3,7 @@
 Reads one JSON command per line on stdin, writes one JSON event per line on stdout.
 A command with an "id" always gets one {"type":"browser_reply","id":...} back.
 """
-import asyncio, base64, json, os, re, subprocess, sys, urllib.parse
+import asyncio, base64, json, os, re, shutil, subprocess, sys, urllib.parse
 from playwright.async_api import async_playwright
 
 PROFILE = sys.argv[1]
@@ -43,7 +43,15 @@ class Host:
 
     async def start(self, pw):
         last = None
-        for channel in ("chrome", "msedge", None, "fetched"):
+        for channel in ("chrome", "msedge", None, "system", "fetched"):
+            exe = None
+            if channel == "system":
+                # Linux often has Chromium or Chrome under a name Playwright doesn't look for.
+                exe = next(filter(None, map(shutil.which, ("chromium", "chromium-browser", "google-chrome",
+                                                            "google-chrome-stable", "microsoft-edge", "brave-browser"))), None)
+                if exe is None:
+                    continue
+                channel = None
             if channel == "fetched":
                 say({"type": "browser_status", "text": "No Chrome or Edge on this PC, so the engine is getting its own browser. This happens once."})
                 got = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "playwright", "install", "chromium"],
@@ -53,7 +61,7 @@ class Host:
                 channel = None
             try:
                 self.ctx = await pw.chromium.launch_persistent_context(
-                    PROFILE, channel=channel, headless=os.environ.get("SPARKBYTE_BROWSER_HEADLESS", "1") != "0",
+                    PROFILE, channel=channel, executable_path=exe, headless=os.environ.get("SPARKBYTE_BROWSER_HEADLESS", "1") != "0",
                     viewport={"width": 1280, "height": 800}, accept_downloads=True)
                 break
             except Exception as e:
