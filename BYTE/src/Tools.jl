@@ -1176,6 +1176,23 @@ function tool_remember(args)
     Dict("result" => "Stored.")
 end
 
+"""Full agent card when the query is exactly a registered agent name, otherwise nothing."""
+function _full_agent_card(name::AbstractString)
+    wanted = lowercase(strip(name))
+    isempty(wanted) && return nothing
+    agents_dir = joinpath(_engine_project_root(), "data", "agents")
+    registry_path = joinpath(agents_dir, "Agents.mpf.json")
+    isfile(registry_path) || return nothing
+    for (agent_name, meta) in JSON.parsefile(registry_path)
+        lowercase(string(agent_name)) == wanted || continue
+        file = string(get(meta, "agent_file", ""))
+        path = joinpath(agents_dir, file)
+        isfile(path) || return nothing
+        return Dict("result" => read(path, String), "count" => 1, "file" => "data/agents/" * file)
+    end
+    return nothing
+end
+
 function tool_recall(args)
     db = _state[:db]
     db === nothing && return Dict("error" => "DB not initialized.")
@@ -1197,6 +1214,9 @@ function tool_recall(args)
         return Dict("result" => join(lines, "\n"), "count" => nrow(rows))
 
     elseif mode == "agents"
+        # Asked for one agent by name: hand over the whole card, uncut.
+        card = _full_agent_card(q)
+        card === nothing || return card
         rows = isempty(q) ?
             DBInterface.execute(db,
                 "SELECT name, description, tone, boot_prompt, active FROM agents ORDER BY active DESC, name") |> DataFrame :

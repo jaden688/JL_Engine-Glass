@@ -2331,7 +2331,7 @@ function _setGenerating(v){
   if(btn) btn.style.display=v?'inline-flex':'none';
 }
 function abortGeneration(){
-  send({type:'stop_generation'});
+  send({type:'stop_generation'});_speechStop(true);
   _setGenerating(false);
   _toolActiveClear();
 }
@@ -2515,7 +2515,42 @@ function connect(){
     else if(d.type==='mind_graph'){
       _mindApplyGraph(d);
     }
+    else if(d.type==='mind_node_update'){_mindNodeUpdate(d);}
+    else if(d.type==='error'){_engineError(d);}
+    else if(d.type==='speech'){_speechAdd(d);}
+    else if(d.type==='speech_error'){_speechStop();termPrint('Voice failed: '+(d.text||'no reason given'),'error');}
+    else if(d.type==='julian_curiosity'){termPrint('Julian went looking: '+(d.task||'something new')+(d.preview?'\n'+d.preview:''),'cog-thought');}
   };
+}
+/* ====== ENGINE ERRORS: say it where it will be seen ====== */
+function _engineError(d){
+  const text=String(d.message||d.error||d.text||'Unknown engine error');
+  const where=d.source?' ('+d.source+')':'';
+  termPrint('Engine error'+where+': '+text,'error');
+  appendChat('<div class="tool_error">Engine error'+escHtml(where)+': '+escHtml(text)+'</div>');
+}
+/* ====== VOICE: play the pieces in order, and hush when stopped ====== */
+const _voiceOut={queue:[],audio:null,turn:null,muted:null};
+function _speechAdd(d){
+  if(!d.audio_b64||d.turn_id===_voiceOut.muted)return;
+  if(d.turn_id!==_voiceOut.turn){_speechStop();_voiceOut.turn=d.turn_id;}
+  _voiceOut.queue.push('data:'+(d.mime_type||'audio/mpeg')+';base64,'+d.audio_b64);
+  if(!_voiceOut.audio)_speechNext();
+}
+function _speechNext(){
+  const next=_voiceOut.queue.shift();
+  if(!next){_voiceOut.audio=null;return;}
+  const a=new Audio(next);_voiceOut.audio=a;
+  const on=()=>{if(_voiceOut.audio===a)_speechNext();};
+  a.onended=on;
+  a.onerror=()=>{termPrint('Voice clip could not be played','error');on();};
+  a.play().catch(e=>{if(_voiceOut.audio!==a)return;termPrint('Voice could not start: '+e.message,'error');_speechStop();});
+}
+function _speechStop(mute){
+  if(mute)_voiceOut.muted=_voiceOut.turn;
+  _voiceOut.queue=[];
+  const a=_voiceOut.audio;_voiceOut.audio=null;
+  if(a){a.onended=a.onerror=null;a.pause();}
 }
 
 function _voice(){
@@ -3963,7 +3998,21 @@ function _mindInit(){
     let framed=0;const frame=()=>{if(framed<3){framed++;window._mindGraph.zoomToFit(800,30);}};setTimeout(frame,700);setTimeout(frame,2000);window._mindGraph.onEngineStop(frame);
   }catch(e){console.warn('Mind map failed to start:',e);}
 }
+/* The live-state dot hangs off the agent and survives each full map refresh. */
+let _mindLive=null;
+function _mindNodeUpdate(d){
+  const n=d.node;if(!n||!n.id)return;
+  _mindLive={id:n.id,name:n.name||n.id,detail:n.detail||'',type:n.type||'state',size:1.8};
+  if(!_mindData.nodes.some(x=>x.id==='agent'))return;        // no map yet: it joins the first one
+  const cur=_mindData.nodes.find(x=>x.id===n.id);
+  if(cur&&cur.name===_mindLive.name){cur.detail=_mindLive.detail;return;}
+  const id=v=>v&&typeof v==='object'?v.id:v;
+  _mindApplyGraph({nodes:_mindData.nodes.filter(x=>x.id!==n.id),
+    links:_mindData.links.map(l=>({source:id(l.source),target:id(l.target)})).filter(l=>l.target!==n.id)});
+}
 function _mindApplyGraph(d){
+  if(_mindLive&&(d.nodes||[]).some(n=>n.id==='agent'))
+    d={...d,nodes:[...d.nodes,{..._mindLive}],links:[...(d.links||[]),{source:'agent',target:_mindLive.id}]};
   const old=new Map(_mindData.nodes.map(n=>[n.id,n])),nodes=(d.nodes||[]).map(n=>{
     const o=old.get(n.id);if(!o)return n;const grew=o.size!==n.size||o.name!==n.name;Object.assign(o,n);if(grew)o.__stale=true;return o;});
   const same=nodes.length===_mindData.nodes.length&&nodes.every(n=>old.has(n.id))&&!nodes.some(n=>n.__stale);
