@@ -85,7 +85,7 @@ static class Program
         {
             DataReceivedEventHandler keep = (s, e) => { if (e.Data != null) lock (log) log.WriteLine(e.Data); };
             p.OutputDataReceived += keep; p.ErrorDataReceived += keep;
-            p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            p.Start(); p.StandardInput.Close(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
             p.WaitForExit();
             return p.ExitCode;
         }
@@ -147,7 +147,9 @@ class Tray : ApplicationContext
         };
         engine.OutputDataReceived += keep; engine.ErrorDataReceived += keep;
         engine.Exited += (s, e) => ui.BeginInvoke((Action)Stopped);
-        engine.Start(); engine.BeginOutputReadLine(); engine.BeginErrorReadLine();
+        engine.Start();
+        engine.StandardInput.Close();   // left open, every program the engine starts hangs on it
+        engine.BeginOutputReadLine(); engine.BeginErrorReadLine();
         var mine = engine;
         new Thread(() =>
         {

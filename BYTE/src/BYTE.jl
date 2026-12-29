@@ -1550,6 +1550,17 @@ Tool availability is represented separately by the tool schemas on this request.
 end
 
 
+# A normal exit waits for Python's threads, and an open terminal never lets go of its one.
+# So put everything away by hand, then leave.
+function _leave(code::Int)
+    for tidy in (_webula_terminal_close, _browser_stop!, () -> _db_end_session(_session_id[]),
+                 () -> _state[:db] === nothing || SQLite.execute(_state[:db], "PRAGMA wal_checkpoint(TRUNCATE);"))
+        try tidy() catch e; @warn "Tidy-up step failed on the way out" exception=e end
+    end
+    flush(stdout); flush(stderr)
+    Sys.iswindows() ? ccall((:_exit, "ucrtbase"), Cvoid, (Cint,), code) : ccall(:_exit, Cvoid, (Cint,), code)
+end
+
 function process_message(ws, raw_msg::String, history::Vector, engine)
     global _current_model, _current_gear, _active_modes
 
@@ -1720,7 +1731,7 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
         _ws_send(ws, JSON.json(Dict("type"=>"tool","text"=>"⟳ Relaunching server — reconnect in ~5s…")))
         @async begin
             sleep(1.0)
-            haskey(ENV, "JL_ENGINE_LAUNCHER") && exit(75)   # JL Engine.exe starts it again
+            haskey(ENV, "JL_ENGINE_LAUNCHER") && _leave(75)   # JL Engine.exe starts it again
             # Spawn a fresh server process detached from this one
             sparkbyte_script = joinpath(dirname(dirname(@__DIR__)), "start.jl")
             if !isfile(sparkbyte_script)
@@ -1746,7 +1757,7 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
                 end
             end
             sleep(0.5)
-            exit(0)
+            _leave(0)
         end
         return
     end

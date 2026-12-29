@@ -35,13 +35,16 @@ Step 'Engine files from the last commit'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Push-Location $repo
-git archive --format=zip -o "$dist\app.zip" HEAD; Check 'git archive'
+git archive --format=tar -o "$dist\app.tar" HEAD; Check 'git archive'
 Pop-Location
-Expand-Archive "$dist\app.zip" $stage; Remove-Item "$dist\app.zip"
+& "$env:WINDIR\System32\tar.exe" -xf "$dist\app.tar" -C $stage; Check 'Unpacking'; Remove-Item "$dist\app.tar"
 foreach ($extra in '.github', '.claude', 'web', 'test', 'tests', 'packaging', 'Dockerfile', 'DOCKER.md', 'compose.yaml',
                    'requirements.txt', 'requirements.docker.txt', 'install.bat', 'start.bat') {
     if (Test-Path "$stage\$extra") { Remove-Item "$stage\$extra" -Recurse -Force }
 }
+# Nothing in the engine uses the image packages, and they are most of the download.
+# Manifest.toml here is the engine's lock file without them.
+[IO.File]::WriteAllLines("$stage\Project.toml", @([IO.File]::ReadAllLines("$stage\Project.toml") -notmatch '^(Colors|FileIO|ImageIO|Images)\s*='))
 Copy-Item "$PSScriptRoot\Manifest.toml" "$stage\Manifest.toml"
 
 Step 'Julia'
@@ -63,6 +66,9 @@ $env:PYTHONNOUSERSITE = '1'
 & "$stage\runtime\bin\julia.exe" --startup-file=no "--project=$stage" -e 'using Pkg; Pkg.instantiate(); using JLEngine; println(\"engine loads\")'; Check 'Julia packages'
 # The engine's own cache is tied to this folder; the installer makes a fresh one in place.
 Get-ChildItem "$stage\depot\compiled\*\JLEngine" | Remove-Item -Recurse -Force
+# Some packages carry Linux-style links in here that Windows can't read.
+Get-ChildItem "$stage\depot\packages\*\*" -Directory | Get-ChildItem -Directory -Force |
+    Where-Object { $_.Name -in 'test', 'docs', '.github', 'benchmark', 'benchmarks' } | Remove-Item -Recurse -Force
 foreach ($junk in 'registries', 'logs', 'clones') { if (Test-Path "$stage\depot\$junk") { Remove-Item "$stage\depot\$junk" -Recurse -Force } }
 
 Step 'JL Engine.exe'

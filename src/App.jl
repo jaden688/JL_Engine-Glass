@@ -152,7 +152,7 @@ function _seed_self_context!(db::SQLite.DB, root::String)
     println("🧠 Seeding engine state into SQLite...")
     tree = String[]
     for (dirpath, dirs, files) in walkdir(root)
-        filter!(d -> d ∉ [".git", "__pycache__", ".vscode", "_repo_inspect", "bin", "lib", "share"], dirs)
+        filter!(d -> d ∉ [".git", "__pycache__", ".vscode", "_repo_inspect", "bin", "lib", "share", "runtime", "depot", "python"], dirs)
         rel = relpath(dirpath, root)
         for file_name in files
             any(endswith(file_name, ext) for ext in (".jl", ".json", ".toml", ".py", ".md", ".txt", ".html")) || continue
