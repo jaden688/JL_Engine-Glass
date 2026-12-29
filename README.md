@@ -263,7 +263,18 @@ Switch in chat: `/gear SparkByte` &nbsp;|&nbsp; Switch in code: `set_agent!(engi
 
 ---
 
-## Quick Start
+## Install on Windows (beta)
+
+Run `JL-Engine-Setup-<version>.exe`. It brings its own Julia and Python, needs no admin rights, and leaves anything you already have installed alone. Chrome or Edge is needed for the window.
+
+- The installer isn't signed yet, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- Add your OpenRouter key in **Settings**, or type `/key` followed by it.
+- The engine lives in the tray by the clock. Right-click it to reopen the window, read the log or shut down.
+- Chats, browser logins and forged tools are kept in `%LOCALAPPDATA%\JL Engine`, so updates don't touch them.
+
+To build it yourself: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0-beta.1`
+
+## Run from source
 
 Needs Julia 1.11 or newer, Python 3.12 and Chrome or Edge.
 
