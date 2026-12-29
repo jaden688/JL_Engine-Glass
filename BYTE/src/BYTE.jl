@@ -1720,6 +1720,7 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
         _ws_send(ws, JSON.json(Dict("type"=>"tool","text"=>"⟳ Relaunching server — reconnect in ~5s…")))
         @async begin
             sleep(1.0)
+            haskey(ENV, "JL_ENGINE_LAUNCHER") && exit(75)   # JL Engine.exe starts it again
             # Spawn a fresh server process detached from this one
             sparkbyte_script = joinpath(dirname(dirname(@__DIR__)), "start.jl")
             if !isfile(sparkbyte_script)

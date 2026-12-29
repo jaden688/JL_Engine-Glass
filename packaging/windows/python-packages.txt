@@ -1,0 +1,12 @@
+# The browser and the terminal
+playwright==1.66.1
+pywinpty
+# What agents are told they can use in execute_code
+pillow
+numpy
+pandas
+matplotlib
+requests
+httpx
+psutil
+pywin32

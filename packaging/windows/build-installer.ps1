@@ -1,0 +1,78 @@
+<#
+Builds dist\JL-Engine-Setup-<version>.exe from the last commit.
+Only committed files go in, so .env, chats and browser logins on this machine never can.
+
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0-beta.1
+
+Needs git, Julia, Python 3.12 and Inno Setup 6 (winget install JRSoftware.InnoSetup --scope user).
+#>
+param(
+    [string]$Version = '0.2.0-beta.1',
+    [string]$JuliaRoot,
+    [string]$PythonRoot,
+    [string]$Iscc
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+$dist = "$repo\dist"; $stage = "$dist\stage"
+function Step($what) { "[{0:HH:mm:ss}] {1}" -f (Get-Date), $what }
+function Check($what) { if ($LASTEXITCODE) { throw "$what failed with exit code $LASTEXITCODE" } }
+function Copy-Tree($from, $to, $skip) {
+    robocopy $from $to /E /NFL /NDL /NJH /NJS /NP /MT:16 /XD $skip | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Copying $from failed" }
+    $global:LASTEXITCODE = 0
+}
+
+if (!$JuliaRoot) { $JuliaRoot = Split-Path (& julia --startup-file=no -e 'print(Sys.BINDIR)') }
+if (!$PythonRoot) { $PythonRoot = & python -c 'import sys; print(sys.base_prefix)' }
+if (!$Iscc) {
+    $Iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (!$Iscc) { throw 'Inno Setup 6 is missing.' }
+
+Step 'Engine files from the last commit'
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Push-Location $repo
+git archive --format=zip -o "$dist\app.zip" HEAD; Check 'git archive'
+Pop-Location
+Expand-Archive "$dist\app.zip" $stage; Remove-Item "$dist\app.zip"
+foreach ($extra in '.github', '.claude', 'web', 'test', 'tests', 'packaging', 'Dockerfile', 'DOCKER.md', 'compose.yaml',
+                   'requirements.txt', 'requirements.docker.txt', 'install.bat', 'start.bat') {
+    if (Test-Path "$stage\$extra") { Remove-Item "$stage\$extra" -Recurse -Force }
+}
+Copy-Item "$PSScriptRoot\Manifest.toml" "$stage\Manifest.toml"
+
+Step 'Julia'
+Copy-Tree $JuliaRoot "$stage\runtime" @("$JuliaRoot\include", "$JuliaRoot\share\doc", "$JuliaRoot\share\man", "$JuliaRoot\share\julia\test")
+
+Step 'Python and its packages'
+Copy-Tree $PythonRoot "$stage\python" @("$PythonRoot\Lib\site-packages", "$PythonRoot\Lib\test", "$PythonRoot\Doc", "$PythonRoot\Tools", "$PythonRoot\Scripts", '__pycache__')
+$py = "$stage\python\python.exe"
+& $py -I -m ensurepip | Out-Null; Check 'ensurepip'
+& $py -I -m pip install --quiet --no-warn-script-location --disable-pip-version-check -r "$PSScriptRoot\python-packages.txt"; Check 'pip install'
+Remove-Item "$stage\python\Scripts" -Recurse -Force   # their paths point at this machine; use python -m pip
+
+Step 'Julia packages, compiled for any 64-bit PC (the slow part)'
+$env:JULIA_DEPOT_PATH = "$stage\depot;"
+$env:JULIA_CPU_TARGET = 'generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1);x86-64-v4,-rdrnd,base(1)'
+$env:JULIA_CONDAPKG_BACKEND = 'Null'
+$env:JULIA_PYTHONCALL_EXE = $py
+$env:PYTHONNOUSERSITE = '1'
+& "$stage\runtime\bin\julia.exe" --startup-file=no "--project=$stage" -e 'using Pkg; Pkg.instantiate(); using JLEngine; println(\"engine loads\")'; Check 'Julia packages'
+# The engine's own cache is tied to this folder; the installer makes a fresh one in place.
+Get-ChildItem "$stage\depot\compiled\*\JLEngine" | Remove-Item -Recurse -Force
+foreach ($junk in 'registries', 'logs', 'clones') { if (Test-Path "$stage\depot\$junk") { Remove-Item "$stage\depot\$junk" -Recurse -Force } }
+
+Step 'JL Engine.exe'
+$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& $csc /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$PSScriptRoot\jl-engine.ico" "/out:$stage\JL Engine.exe" `
+    /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "$PSScriptRoot\Launcher.cs"; Check 'Launcher'
+
+Step 'Installer'
+$n = [regex]::Matches($Version, '\d+') | ForEach-Object Value
+$fileVersion = (@($n) + 0, 0, 0, 0)[0..3] -join '.'
+& $Iscc /Qp "/DAppVersion=$Version" "/DFileVersion=$fileVersion" "$PSScriptRoot\JL-Engine.iss"; Check 'Inno Setup'
+$out = Get-Item "$dist\JL-Engine-Setup-$Version.exe"
+Step ("DONE {0} ({1:N0} MB)" -f $out.FullName, ($out.Length / 1MB))
