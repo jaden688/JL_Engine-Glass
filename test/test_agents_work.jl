@@ -40,7 +40,8 @@ function _turn(script, message; verdicts=[_verdict(true)], before=Any[], chat_mo
         body = JSON.parse(String(req.body))
         checking = startswith(body["messages"][1]["content"], "You check an agent's work")
         push!(checking ? checks : asked, body)
-        delta = checking ? _says(verdicts[min(length(checks), length(verdicts))]) :
+        verdict = verdicts[min(max(length(checks), 1), length(verdicts))]
+        delta = checking ? _says(verdict isa Function ? verdict() : verdict) :
             script isa Function ? script(length(asked), body) : script[min(length(asked), length(script))]
         delta isa HTTP.Response && return delta
         like_ollama && return HTTP.Response(200, ["Content-Type" => "application/x-ndjson"], join([JSON.json(piece) * "\n" for piece in _the_ollama_way(delta)]))
@@ -57,10 +58,11 @@ function _turn(script, message; verdicts=[_verdict(true)], before=Any[], chat_mo
         BYTE._generation_abort[] = false   # the server clears this before every message
         engine = JLEngine.JLEngineCore(JLEngine.EngineConfig(root_dir=joinpath(_ENGINE_ROOT, "data")))
         at = "http://127.0.0.1:$(HTTP.port(server))"
+        began = time()
         withenv("OLLAMA_OPENAI_ENDPOINT" => (like_ollama ? nothing : at * "/v1"), "OLLAMA_BASE_URL" => at) do
             BYTE.process_message(socket, JSON.json(Dict("type" => "user_msg", "text" => message, "chat_mode" => chat_mode)), history, engine)
         end
-        return (; asked, checks, history, sent=socket.sent, picked=BYTE._current_model, reloaded=BYTE._load_recent_conversation_history())
+        return (; asked, checks, history, sent=socket.sent, took=time() - began, picked=BYTE._current_model, reloaded=BYTE._load_recent_conversation_history())
     finally
         BYTE._state[:db] = before_db
         BYTE._set_backend_model!(before_model)
@@ -276,6 +278,8 @@ end
                 @test _last_text(r) == "Here." && r.picked == second_choice
                 @test any(m -> occursin("gone:free is gone", m), r.sent)
                 @test JLEngine.get_config_dict()["current_model"] == second_choice
+                r = _turn([full, full, full, full, full, full, _says("Here.")], "hey"; model="ollama:busy:free")
+                @test _last_text(r) == "Here." && any(m -> occursin("so whatever OpenRouter has free is taking this one", m), r.sent)
                 r = _turn([full, full, _says("Here.")], "hey"; model="ollama:busy:free")
                 @test _last_text(r) == "Here." && r.picked == "ollama:busy:free"
             end
@@ -298,6 +302,12 @@ end
         # Ollama has keys of its own, and OpenRouter's page is no help with those.
         r = _turn([_refuses("unauthorized"; code=401)], "hey")
         @test any(m -> occursin("unauthorized", m), r.sent) && !any(m -> occursin("openrouter.ai/keys", m), r.sent)
+    end
+
+    @testset "A model that is full says so, in the provider's own words" begin
+        r = _turn([_refuses("Rate limit exceeded: free-models-per-day."; code=429)], "hey")
+        shown = [d["text"] for d in JSON.parse.(r.sent) if get(d, "type", "") == "spark"]
+        @test length(shown) == 1 && occursin("can't take this right now", shown[1]) && occursin("free-models-per-day", shown[1])
     end
 
     @testset "Unfinished work is sent back with what is missing" begin
@@ -352,6 +362,15 @@ end
         @test _last_text(r) == "It's Windows."
     end
 
+    # A free model thought for three and a half minutes about whether a page heading had been answered.
+    @testset "A check that takes forever never holds up the reply" begin
+        withenv("BYTE_CHECK_TIMEOUT_S" => "2") do
+            r = _turn([_calls("get_os_info"), _says("It's Windows.")], "what am I running"; verdicts=[() -> (sleep(12); _verdict(false, "more"))])
+            @test _last_text(r) == "It's Windows." && length(r.asked) == 2
+            @test r.took < 10
+        end
+    end
+
     @testset "Banter is left alone" begin
         r = _turn([_says(_reply("banter"))], ":3")
         @test length(r.asked) == 1
@@ -403,7 +422,7 @@ end
             catch      # hung up on
             end
         end
-        ask(limit) = BYTE._stream_chat(nothing, "http://127.0.0.1:$(HTTP.port(server))/", Pair{String,String}[], "{}", limit)
+        ask(limit; at_most=Inf) = BYTE._stream_chat(nothing, "http://127.0.0.1:$(HTTP.port(server))/", Pair{String,String}[], "{}", limit; at_most)
         try
             pieces = 8
             @test ask(2)[2]["choices"][1]["message"]["content"] == "1 2 3 4 5 6 7 8 "
@@ -413,6 +432,13 @@ end
             quiet = try ask(2) catch e; e end
             @test occursin("Timeout", string(quiet))
             @test time() - began < 6
+
+            # The work check gets a set time, however much it still has to say.
+            pieces = 20
+            began = time()
+            @test (try ask(60; at_most=2.0) catch e; e end) isa HTTP.Exceptions.TimeoutError
+            @test time() - began < 5
+            pieces = -2
 
             # Stop has to work on a model that has gone quiet, too.
             began = time()

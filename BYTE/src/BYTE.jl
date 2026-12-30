@@ -206,8 +206,9 @@ function _pick_model!(model, source)
     log_cognitive_api(_current_model, "switch", "Model changed from $old")
 end
 
-# Free models that did real jobs with their tools on 2026-12-30, best first. Used when the picked one is full or gone.
-const _FREE_BACKUPS = ["z-ai/glm-5.3:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"]
+# Free models that did real jobs with their tools on 2026-12-30, quickest first. Used when the picked one is full or gone.
+# The last one is OpenRouter's own pick of whatever is free, so there is always something.
+const _FREE_BACKUPS = ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free", "openrouter/free"]
 _free_standins() = filter(id -> _worth_offering(id) && (isempty(_MODELS[]) || any(m -> m["id"] == id, _MODELS[])), _FREE_BACKUPS)
 
 # A free model that goes quiet is as good as full, so it is passed over the same way.
@@ -220,12 +221,12 @@ function _ui_delta(ws, msg)
     try WebSockets.send(ws, JSON.json(msg)) catch end   # skips the session log per token
 end
 
-function _stream_chat(ws, url, headers, body, timeout_s)
+function _stream_chat(ws, url, headers, body, timeout_s; at_most=Inf)
     content = IOBuffer(); reasoning = IOBuffer()
     calls = Dict{Int,Dict{String,Any}}(); details = Any[]
     finish = nothing; usage = nothing; model = nothing; failure = nothing
     status = 0; raw_error = ""
-    heard = time()        # when the model last said something. HTTP's own limit counts the whole answer, however well it is going.
+    began = heard = time()        # `heard` is when the model last said something. HTTP's own limit counts the whole answer, however well it is going.
     hung_up = false
 
     function take_line(line)
@@ -270,7 +271,7 @@ function _stream_chat(ws, url, headers, body, timeout_s)
             # Reading waits for the model, so it takes someone else to hang up when it goes quiet or Stop is pressed.
             watch = Timer(0.25; interval=0.25) do _
                 hung_up && return
-                (_generation_abort[] || time() - heard > timeout_s) || return
+                (_generation_abort[] || time() - heard > timeout_s || time() - began > at_most) || return
                 hung_up = true
                 close(io.stream)
             end
@@ -328,6 +329,7 @@ function _what_went_wrong(code, provider, model, said)
     code == "401" && provider == "openrouter" && return "**OpenRouter won't take your key.** It says: $said Make a new one at https://openrouter.ai/keys and paste it into Settings."
     code == "402" && return "**Not enough OpenRouter credit for this model.** Add some at https://openrouter.ai/settings/credits, or pick a model under Free in the model list."
     code == "404" && return "**$model isn't there.** $said It's off the list for now, so pick another one."
+    code == "429" && return "**$model can't take this right now.** $said Try again in a bit, or pick another model."
     code == "provider_unavailable" && return "ERROR: OpenRouter provider unavailable for model $model. $said Try a different model or retry later."
     return "ERROR: No response from $provider for model $model. $said"
 end
@@ -2373,7 +2375,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 full, served_model = served_model, _free_standins()[pick]
                 push!(tried_models, served_model); busy_tries = 0
                 why = code == "404" ? "is gone" : code == "429" ? "is full right now" : "isn't answering right now"
-                note = Dict("type"=>"tool", "text"=>"$(last(split(full, '/'))) $why, so $(last(split(served_model, '/'))) is taking this one.")
+                stand_in = served_model == "openrouter/free" ? "whatever OpenRouter has free" : last(split(served_model, '/'))
+                note = Dict("type"=>"tool", "text"=>"$(last(split(full, '/'))) $why, so $stand_in is taking this one.")
                 _ws_send(ws, JSON.json(note)); log_ws_message_out(note)
                 loop_iter -= 1
                 continue
@@ -2546,7 +2549,9 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     thinking === nothing || (check["reasoning"] = thinking)
                     check_body = JSON.json(_wire(api_url, check))
                     check_tag = audit_api_request(turn_model * " (work check)", provider, api_url, check_body)
-                    check_status, check_data = _stream_chat(nothing, api_url, headers, check_body, api_timeout_s)
+                    # The reply is already on screen, so nobody should sit waiting for this. Free models can think about it for minutes.
+                    at_most = something(tryparse(Float64, get(ENV, "BYTE_CHECK_TIMEOUT_S", "")), 60.0)
+                    check_status, check_data = _stream_chat(nothing, api_url, headers, check_body, api_timeout_s; at_most)
                     audit_api_response(check_tag, check_status, JSON.json(check_data))
                     _record_token_usage(get(check_data, "usage", nothing), loop_iter)
                     string(check_data["choices"][1]["message"]["content"])

@@ -2251,9 +2251,11 @@ function normalizeModelId(model){
 let _backendConfirmed=null;
 function ensureModelValue(sel,model){
  if(!sel||!model)return;
+ // One that isn't on offer only shows while it's the one in use.
+ for(const o of sel.querySelectorAll('option[data-unlisted]'))if(o.value!==model)o.remove();
  if(!Array.from(sel.options).some(opt=>opt.value===model)){
   const opt=document.createElement('option');
-  opt.value=model;opt.textContent=model;
+  opt.value=model;opt.textContent=model;opt.dataset.unlisted='';
   const custom=sel.querySelector('option[value="custom"]');
   if(custom&&custom.parentNode)custom.parentNode.insertBefore(opt,custom);
   else sel.appendChild(opt);
@@ -4511,30 +4513,8 @@ window.ModelCatalogManager = {
       if (selId === 'model-select') html += '<optgroup label="Anything else"><option value="custom">Type a model ID…</option></optgroup>';
       sel.innerHTML = html;
 
-      if (previousValue) {
-        this.selectModelWithFallback(sel, previousValue);
-      }
-      if(_backendConfirmed && ['model-select','cfg-current-model','settings-model'].includes(selId)){
-        ensureModelValue(sel,_backendConfirmed.model);
-      }
-    }
-  },
-
-  selectModelWithFallback(selectEl, modelId) {
-    let exists = false;
-    for (let i = 0; i < selectEl.options.length; i++) {
-      if (selectEl.options[i].value === modelId) {
-        selectEl.selectedIndex = i;
-        exists = true;
-        break;
-      }
-    }
-    if (!exists && modelId && modelId !== 'custom') {
-      const opt = document.createElement('option');
-      opt.value = modelId;
-      opt.textContent = `${modelId} (Custom)`;
-      opt.selected = true;
-      selectEl.appendChild(opt);
+      const inUse = _backendConfirmed && ['model-select', 'cfg-current-model', 'settings-model'].includes(selId);
+      ensureModelValue(sel, inUse ? _backendConfirmed.model : previousValue);
     }
   }
 };
