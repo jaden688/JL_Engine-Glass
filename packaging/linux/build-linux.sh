@@ -6,7 +6,7 @@
 #   bash packaging/linux/build-linux.sh 0.2.0-beta.4
 set -euo pipefail
 VERSION="${1:-0.2.0-dev}"
-JULIA_URL="https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.6-linux-x86_64.tar.gz"
+JULIA_URL="https://julialang-s3.julialang.org/bin/linux/x64/1.13/julia-1.13.6-linux-x86_64.tar.gz"
 PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -18,8 +18,10 @@ mkdir -p "$DIST" "$CACHE"
 step 'Engine files from the last commit'
 rm -rf "$DIST/linux-stage"; mkdir -p "$STAGE"
 git -C "$REPO" archive --format=tar HEAD | tar -x -C "$STAGE"
-for extra in .github .claude web test tests packaging Dockerfile DOCKER.md compose.yaml requirements.txt \
+for extra in .github .claude .agents docs/testing web test tests packaging Dockerfile DOCKER.md compose.yaml requirements.txt \
              requirements.docker.txt install.bat start.bat; do rm -rf "$STAGE/$extra"; done
+# The engine runs these two. The other scripts are odd jobs from the machine it was written on.
+find "$STAGE/scripts" -mindepth 1 -maxdepth 1 ! -name crush.jl ! -name restart_engine.ps1 -exec rm -rf {} +
 grep -Ev '^(Colors|FileIO|ImageIO|Images)[[:space:]]*=' "$STAGE/Project.toml" > "$STAGE/Project.toml.new"
 mv "$STAGE/Project.toml.new" "$STAGE/Project.toml"
 cp "$REPO/packaging/windows/Manifest.toml" "$STAGE/Manifest.toml"

@@ -82,7 +82,7 @@ begin
   WizardForm.FilenameLabel.Caption := '';
   if not Exec(ExpandConstant('{app}\JL Engine.exe'), '--prepare', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     SuppressibleMsgBox('JL Engine was copied, but it could not start its engine on this PC.' + #13#10#13#10 +
-      'The reason is in this file:' + #13#10 + ExpandConstant('{localappdata}\JL Engine\engine.log'), mbError, MB_OK, IDOK);
+      'The reason is in this file:' + #13#10 + ExpandConstant('{localappdata}\JL Engine\prepare.log'), mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
