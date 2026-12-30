@@ -58,6 +58,7 @@ function _open_memory_db(root::String)
     SQLite.execute(db, "PRAGMA synchronous=NORMAL;")
     init_config_table!(db)
     init_model_catalog_table!(db)
+    init_engine_memory_table!(db)
     SQLite.execute(db, "CREATE TABLE IF NOT EXISTS memory (id INTEGER PRIMARY KEY, timestamp TEXT, tag TEXT, key TEXT, content TEXT)")
     SQLite.execute(db, """CREATE TABLE IF NOT EXISTS tools (
         id INTEGER PRIMARY KEY, name TEXT UNIQUE, source TEXT, description TEXT,
@@ -366,7 +367,7 @@ function _seed_self_context!(db::SQLite.DB, root::String)
     println("✅ Self-context loaded: $(length(tree)) files, $(length(key_files)) sources, engine state fully indexed.")
 end
 
-function _build_engine(root::String, config::Union{Nothing, EngineConfig}=nothing)
+function _build_engine(root::String, config::Union{Nothing, EngineConfig}=nothing; db=nothing)
     println("⚙️  Booting JL Engine Core...")
     cfg = config !== nothing ? config : EngineConfig(
         root_dir             = joinpath(root, "data"),
@@ -377,7 +378,7 @@ function _build_engine(root::String, config::Union{Nothing, EngineConfig}=nothin
         agents_dir           = "agents",
         default_agent_name   = "SparkByte",
     )
-    return JLEngineCore(cfg)
+    return JLEngineCore(cfg; db=db)
 end
 
 function _env_port()
@@ -471,7 +472,7 @@ function app_main(; host::String=get(ENV, "SPARKBYTE_HOST", DEFAULT_HOST),
     browser_stack = _start_browser_context()
     BYTE.init(db, browser_stack.browser_context, root)
     _seed_self_context!(db, root)
-    engine = _build_engine(root, config)
+    engine = _build_engine(root, config; db=db)
     # 🔌 Wire engine cognitive hooks → live terminal broadcast
     BYTE.install_cognitive_callback!(engine)
     _start_julian_autonomous_loop!(root)

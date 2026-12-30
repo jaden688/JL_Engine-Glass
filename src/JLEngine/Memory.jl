@@ -1,10 +1,12 @@
 mutable struct HybridMemorySystem
     shared::Dict{String, Any}
     agent_store::Dict{String, Dict{String, Any}}
+    db::Union{Nothing, SQLite.DB}    # nothing: memory lasts only as long as the process
 end
 
-function HybridMemorySystem()
-    return HybridMemorySystem(
+"""Working memory. Given a database, it starts from what was saved there and saves every change."""
+function HybridMemorySystem(db::Union{Nothing, SQLite.DB}=nothing)
+    memory = HybridMemorySystem(
         Dict{String, Any}(
             "last_active_agent" => nothing,
             "recent_events" => Any[],
@@ -13,7 +15,46 @@ function HybridMemorySystem()
             "breadcrumbs" => Any[],
         ),
         Dict{String, Dict{String, Any}}(),
+        db,
     )
+    db === nothing || _restore_memory!(memory)
+    return memory
+end
+
+"""One row for what the agents share, plus one row per agent."""
+init_engine_memory_table!(db::SQLite.DB) = SQLite.execute(db,
+    "CREATE TABLE IF NOT EXISTS engine_memory (scope TEXT PRIMARY KEY, data_json TEXT, updated_at TEXT)")
+
+# Losing a save must never cost the user their turn, so failures warn and carry on.
+function _save_memory!(memory::HybridMemorySystem, scope::AbstractString, data::AbstractDict)
+    memory.db === nothing && return
+    try
+        SQLite.execute(memory.db, "INSERT OR REPLACE INTO engine_memory (scope, data_json, updated_at) VALUES (?, ?, ?)",
+            (String(scope), JSON.json(data), string(now())))
+    catch e
+        @warn "Engine memory could not be saved" scope exception=(e, catch_backtrace())
+    end
+    return
+end
+
+_save_shared!(memory::HybridMemorySystem) = _save_memory!(memory, "shared", memory.shared)
+
+function _restore_memory!(memory::HybridMemorySystem)
+    rows = try
+        [(String(row.scope), String(row.data_json)) for row in SQLite.DBInterface.execute(memory.db, "SELECT scope, data_json FROM engine_memory")]
+    catch e
+        @warn "Engine memory could not be read, starting fresh" exception=(e, catch_backtrace())
+        return
+    end
+    for (scope, text) in rows
+        try
+            data = JSON.parse(text; dicttype=Dict{String, Any})
+            merge!(scope == "shared" ? memory.shared : _ensure_agent!(memory, chopprefix(scope, "agent:")), data)
+        catch e
+            @warn "Skipped a damaged engine memory row" scope exception=(e, catch_backtrace())
+        end
+    end
+    return
 end
 
 function _normalize_intent(value)
@@ -46,6 +87,7 @@ function note_event!(memory::HybridMemorySystem, agent_id::AbstractString, event
     events = memory.shared["recent_events"]
     push!(events, Dict{String, Any}("agent" => String(agent_id), "event_type" => String(event_type), "payload" => payload === nothing ? Dict{String, Any}() : Dict{String, Any}(string(key) => value for (key, value) in pairs(payload))))
     length(events) > 32 && deleteat!(events, 1:(length(events) - 32))
+    _save_shared!(memory)
     return memory
 end
 
@@ -59,6 +101,7 @@ function add_breadcrumb!(memory::HybridMemorySystem, agent_id::AbstractString, i
         "payload" => payload === nothing ? Dict{String, Any}() : Dict{String, Any}(string(key) => value for (key, value) in pairs(payload)),
     ))
     length(breadcrumbs) > 200 && deleteat!(breadcrumbs, 1:(length(breadcrumbs) - 200))
+    _save_shared!(memory)
     return memory
 end
 
@@ -87,8 +130,8 @@ function update_after_turn!(
     agent_memory = _ensure_agent!(memory, agent_id)
     interactions = agent_memory["recent_interactions"]
     push!(interactions, Dict{String, Any}(
-        "user_message" => user_message[1:min(end, 400)],
-        "output" => output[1:min(end, 400)],
+        "user_message" => first(user_message, 400),
+        "output" => first(output, 400),
         "engine_snapshot" => Dict{String, Any}(
             "gait" => get(engine_state, "gait", nothing),
             "rhythm" => get(engine_state, "rhythm", nothing),
@@ -106,5 +149,7 @@ function update_after_turn!(
 
     dynamic_state = get(engine_state, "dynamic", nothing)
     dynamic_state isa AbstractDict && (agent_memory["dynamic_state"] = Dict{String, Any}(string(key) => value for (key, value) in pairs(dynamic_state)))
+    _save_memory!(memory, "agent:$(agent_id)", agent_memory)
+    _save_shared!(memory)
     return memory
 end

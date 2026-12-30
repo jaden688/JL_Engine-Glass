@@ -24,7 +24,7 @@ mutable struct JLEngineCore
     cognitive_callback::Any
 end
 
-function JLEngineCore(config::EngineConfig=EngineConfig())
+function JLEngineCore(config::EngineConfig=EngineConfig(); db=nothing)
     master_path = resolve_path(config.root_dir, config.master_file)
     master_blob = load_json_safely(master_path)
     master_config = load_engine_config(master_path)
@@ -44,7 +44,7 @@ function JLEngineCore(config::EngineConfig=EngineConfig())
         SignalScorer(resolve_path(config.root_dir, config.signal_lexicon_file)),
         DriftPressureSystem(),
         RhythmEngine(),
-        HybridMemorySystem(),
+        HybridMemorySystem(db),
         StateManager(),
         AgentManager(config.root_dir, config.agents_dir),
         config.default_agent_name,

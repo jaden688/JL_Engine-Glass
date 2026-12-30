@@ -38,10 +38,12 @@ Push-Location $repo
 git archive --format=tar -o "$dist\app.tar" HEAD; Check 'git archive'
 Pop-Location
 & "$env:WINDIR\System32\tar.exe" -xf "$dist\app.tar" -C $stage; Check 'Unpacking'; Remove-Item "$dist\app.tar"
-foreach ($extra in '.github', '.claude', 'web', 'test', 'tests', 'packaging', 'Dockerfile', 'DOCKER.md', 'compose.yaml',
+foreach ($extra in '.github', '.claude', '.agents', 'web', 'test', 'tests', 'docs\testing', 'packaging', 'Dockerfile', 'DOCKER.md', 'compose.yaml',
                    'requirements.txt', 'requirements.docker.txt', 'install.bat', 'start.bat') {
     if (Test-Path "$stage\$extra") { Remove-Item "$stage\$extra" -Recurse -Force }
 }
+# The engine runs these two. The other scripts are odd jobs from this machine.
+Get-ChildItem "$stage\scripts" | Where-Object { $_.Name -notin 'crush.jl', 'restart_engine.ps1' } | Remove-Item -Recurse -Force
 # Nothing in the engine uses the image packages, and they are most of the download.
 # Manifest.toml here is the engine's lock file without them.
 [IO.File]::WriteAllLines("$stage\Project.toml", @([IO.File]::ReadAllLines("$stage\Project.toml") -notmatch '^(Colors|FileIO|ImageIO|Images)\s*='))

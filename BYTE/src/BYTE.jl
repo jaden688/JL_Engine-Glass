@@ -283,8 +283,8 @@ end
 const _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 function _or_thinking(model::AbstractString, level::String; hands::Bool=true)
     _or_supports(model, "reasoning") || return nothing
-    offered = filter(in(_EFFORTS), get(_OR_THINKING[], String(model), String[]))
-    # On/off models forget to use their tools with thinking off, so "off" is for plain chat only.
+    # Models act their tools out instead of using them with thinking off, so "off" is for plain chat only.
+    offered = filter(e -> e in _EFFORTS && !(hands && e == "none"), get(_OR_THINKING[], String(model), String[]))
     isempty(offered) && return Dict{String,Any}("enabled" => hands || level != "low")
     want = findfirst(==(level), _EFFORTS)
     # On a tie, banter goes down a level and real work goes up.
@@ -327,12 +327,59 @@ function _home_lines()
         "Never say you are doing or did something without the tool call that does it. Paste code only when the user asks to see code.",
         ""]
 end
-# A reply that writes a tool out or announces the work, with no tool call, did nothing.
-function _only_talked(reply::AbstractString, asked::AbstractString)::Bool
-    occursin(r"(?i)\b(show|paste|print|explain|example|snippet|what would)\b", asked) && return false
+# A reply that writes a tool out, acts one out or announces the work, with no tool call, did nothing.
+function _only_talked(reply::AbstractString, asked::AbstractString, tools=String[])::Bool
+    occursin(r"(?i)\b(explain|example|snippet|what would)\b", asked) && return false
+    any(t -> occursin(Regex("\\b\\Q$t\\E\\s*\\(\\s*[\"'{]"), reply), tools) && return true
+    occursin(r"(?i)\*typ(es|ing)[^*\n]*\*\s*`", reply) && return true
+    occursin(r"(?i)\b(show|paste|print)\b", asked) && return false
     occursin(r"function\s+tool_\w+\s*\(", reply) && return true
     return occursin("```", reply) && occursin(
         r"(?i)\b(i.?m|i am|let me|i.?ll|i will|i just|i.?ve)\s+(\w+\s+){0,2}(forg|creat|writ|wrote|build|built|runn?|sav|register|execut|launch|mak|made)\w*", reply)
+end
+# A tool call the model typed out in its own code. It never ran, so it comes out of the reply, with anything made up after it.
+const _TYPED_CALL = r"<\s*(?:[|｜]\s*(?:DSML|tool[_▁]calls?)|tool_calls?>|function_calls>|invoke name=|function=)"i
+function _cut_typed_call(reply::AbstractString)::String
+    found = match(_TYPED_CALL, reply)
+    found === nothing && return reply
+    before = SubString(reply, 1, prevind(reply, found.offset))
+    (isodd(count("```", before)) || endswith(before, '`')) && return reply    # shown on purpose
+    return rstrip(before)
+end
+_stopped_to_ask(reply::AbstractString) = occursin(r"(?i)\b(want me to|should i|shall i|ready for me to|say the word)\b", last(reply, 300))
+
+const _CHECK_RULES = """
+You check an agent's work for the person who asked for it. Answer with JSON only: {"done": true or false, "missing": "one short sentence"}
+Judge by what the tools brought back, never by what the agent says it did.
+A result that only claims it worked, with nothing real in it, proves nothing.
+done is false when something the user asked for is missing, failed, or was only offered ("want me to...?").
+done is true when the request is met, when it was only chat or a question and it got answered, or when the agent needs something only the user has and said exactly what.
+Never ask for more than the user asked for."""
+# What is still missing from the job, or nothing when it is finished. A check that breaks never blocks the reply.
+function _still_missing(ask_model, asked::AbstractString, work, reply::AbstractString)
+    try
+        did = join(["- $(t["name"]) $(JSON.json(t["args"])) came back: $(t["result"])" for t in last(work, 15)], "\n")
+        answer = ask_model(Any[
+            Dict("role"=>"system", "content"=>_CHECK_RULES),
+            Dict("role"=>"user", "content"=>"THE USER ASKED (newest last):\n$asked\n\nTOOLS THE AGENT RAN:\n$(isempty(did) ? "none" : did)\n\nTHE AGENT'S REPLY:\n$(first(reply, 6000))")])
+        found = match(r"\{.*\}"s, answer)
+        found === nothing && return nothing
+        verdict = JSON.parse(found.match)
+        get(verdict, "done", true) == false || return nothing
+        return rstrip(first(string(get(verdict, "missing", "part of what was asked")), 300), [' ', '.']) * "."
+    catch e
+        @warn "Work check failed, so the reply stands" exception=e
+        return nothing
+    end
+end
+# Saving an edit changes a tool's code, never what it is for or what it takes.
+function _resubmit_args(name::AbstractString, code::AbstractString)
+    args = Dict{String,Any}("name"=>name, "code"=>code)
+    label = findfirst(d -> get(d, "name", "") == name, DYNAMIC_SCHEMA)
+    label === nothing || for key in ("description", "parameters")
+        haskey(DYNAMIC_SCHEMA[label], key) && (args[key] = DYNAMIC_SCHEMA[label][key])
+    end
+    return args
 end
 # What a tool call looked like, short enough to keep in the chat for later turns.
 _clip(v, n) = (s = v isa AbstractString ? String(v) : JSON.json(v); length(s) > n ? first(s, n) * " [cut]" : s)
@@ -353,6 +400,8 @@ function _identity_close(engine, elsewhere; hands::Bool=true)
     end
     push!(lines, "=== YOU ARE $(uppercase(me)) ===")
     push!(lines, "Everything you write is $me speaking, as the JSON above defines $me. No other agent's name, voice or catchphrases are yours.")
+    push!(lines, "$me is a working JL Engine agent, not a character or a part being played. The voice is yours and the work is real: never act a tool out, use it.")
+    hands && push!(lines, "Given a job, carry it all the way through in this turn. Look it up, try it, fix what breaks, try another way. Never stop to ask whether to keep going. Stop when it is done, or when you need something only the user has, and then say exactly what.")
     return "\n\n" * join(lines, "\n")
 end
 
@@ -600,13 +649,16 @@ function _webula_terminal_close()
     return
 end
 function _webula_terminal_open(ws)
-    Sys.iswindows() || error("ConPTY is available only on Windows in this build.")
     _WEBULA_TERMINAL[] === nothing || _webula_terminal_close()
     # Load PythonCall lazily; the browser and startup should not import Python at boot.
-    winpty = pyimport("winpty")
     cwd = _webula_workspace_root(dirname(dirname(dirname(@__FILE__))))
-    proc = winpty.PtyProcess.spawn("powershell.exe -NoLogo -NoProfile",
-        cwd=cwd, dimensions=(24, 100))
+    proc = if Sys.iswindows()
+        pyimport("winpty").PtyProcess.spawn("powershell.exe -NoLogo -NoProfile", cwd=cwd, dimensions=(24, 100))
+    else
+        # Same calls as winpty (read, write, setwinsize, terminate), on a real Unix pty.
+        shell = something(Sys.which("bash"), Sys.which("sh"), "/bin/sh")
+        pyimport("ptyprocess").PtyProcessUnicode.spawn(_python_module().pylist([shell, "-i"]), cwd=cwd, dimensions=(24, 100))
+    end
     _WEBULA_TERMINAL[] = proc
     _WEBULA_TERMINAL_OWNER[] = ws
     _ws_send(ws, Dict("type"=>"terminal_status","status"=>"started", "cwd"=>cwd))
@@ -1323,7 +1375,7 @@ function _load_recent_conversation_history(; limit::Int=400, char_budget::Int=20
         end
         for (user_text, assistant_text, agent, used_tools) in reverse(selected)
             !isempty(user_text) && push!(history, Dict("role"=>"user", "agent"=>agent, "parts"=>[Dict("text"=>user_text)]))
-            !isempty(assistant_text) && push!(history, Dict("role"=>"model", "agent"=>agent, "tools"=>used_tools, "parts"=>[Dict("text"=>assistant_text)]))
+            (isempty(assistant_text) && isempty(used_tools)) || push!(history, Dict("role"=>"model", "agent"=>agent, "tools"=>used_tools, "parts"=>[Dict("text"=>assistant_text)]))
         end
         return history
     catch e
@@ -1577,12 +1629,11 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
     if get(p, "type", "") == "forge_resubmit"
         name = string(get(p, "name", ""))
         code = string(get(p, "code", ""))
-        desc = string(get(p, "description", "Edited via forge stream"))
         if isempty(name) || isempty(code)
             _ws_send(ws, Dict("type"=>"forge_resubmit_result", "error"=>"name and code are required"))
             return
         end
-        result = dispatch("forge_new_tool", Dict("name"=>name, "code"=>code, "description"=>desc))
+        result = dispatch("forge_new_tool", _resubmit_args(name, code))
         _ws_send(ws, Dict("type"=>"forge_resubmit_result", "name"=>name, "result"=>result))
         return
     end
@@ -2003,16 +2054,16 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     busy_tries = 0
     tried_models = Set{String}([turn_model])
     turn_tools = Any[]
-    sent_back = false
+    fakes = 0                              # replies in a row that only acted the work out
+    fresh_results = 0                      # results this turn had not seen before
+    checked_at = -1                        # fresh_results the last time unfinished work was sent back
+    stale_rounds = 0                       # rounds in a row that brought back nothing new
+    seen_results = Set{UInt64}()
+    same_answer = Dict{String,Tuple{UInt64,Int}}()   # call => (its last answer, times in a row)
     loop_iter   = 0
-    max_tool_loops = try parse(Int, get(ENV, "BYTE_MAX_TOOL_LOOPS", "20")) catch; 20 end
-    max_repeat_tool_calls = 4
-    max_calls_per_tool = try parse(Int, get(ENV, "BYTE_MAX_CALLS_PER_TOOL", "25")) catch; 25 end
-    tool_name_counts = Dict{String, Int}()
-    seen_call_signatures = Dict{String, Int}()
+    # Only a backstop. Going in circles is what normally ends a turn early.
+    max_tool_loops = try parse(Int, get(ENV, "BYTE_MAX_TOOL_LOOPS", "200")) catch; 200 end
     tool_guard_hit = false
-    last_tool_signature = ""
-    same_tool_streak = 0
     last_tool_name_used = ""
     last_tool_elapsed_used = 0
 
@@ -2043,21 +2094,6 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         ))
     end
 
-    function _allow_tool_call(name::AbstractString, args)
-        sig = string(name) * ":" * _stable_tool_repr(args)
-        if sig == last_tool_signature
-            same_tool_streak += 1
-        else
-            last_tool_signature = sig
-            same_tool_streak = 1
-        end
-        if same_tool_streak >= max_repeat_tool_calls
-            _trip_tool_guard("repeated `$name` call $(same_tool_streak)x consecutively")
-            return false
-        end
-        return true
-    end
-
     # OAI path: build oai_messages ONCE here and append to it each iteration.
     # Never rebuild from history mid‑loop — that loses real tool_call_ids from
     # OAI responses and breaks the tool roundtrip on iteration 2+.
@@ -2067,7 +2103,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         for (hi, h) in enumerate(prior_history)
             role = get(h,"role","user") == "model" ? "assistant" : get(h,"role","user")
             if !chat_mode && hi in with_tools
-                did = first(h["tools"], 4)
+                did = last(h["tools"], 6)
                 ids = ["past_$(hi)_$(n)" for n in eachindex(did)]
                 push!(oai_messages, Dict("role"=>"assistant", "content"=>"", "tool_calls"=>[
                     Dict("id"=>ids[n], "type"=>"function", "function"=>Dict("name"=>d["name"], "arguments"=>JSON.json(d["args"])))
@@ -2157,7 +2193,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         takes(p) = provider != "openrouter" || _or_supports(actual_model, p)
         takes("temperature") && (payload["temperature"] = temp)
         pp["supports_top_p"] && takes("top_p") && (payload["top_p"] = top_p)
-        force_synthesis = (loop_iter >= max_tool_loops)
+        force_synthesis = loop_iter >= max_tool_loops || stale_rounds >= 5
         if !chat_mode && pp["supports_tools"] && !force_synthesis && takes("tools")
             payload["tools"]       = _tools_now()
             takes("tool_choice") && (payload["tool_choice"] = "auto")
@@ -2267,6 +2303,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             # The exact ids from this message will be echoed back in the tool result messages below —
             # that's what makes the roundtrip work on iteration 2+.
             push!(oai_messages, msg)
+            fresh_before = fresh_results
 
             for tc in msg["tool_calls"]
                 fn      = tc["function"]
@@ -2281,30 +2318,11 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     Dict()
                 end
                 sig = string(tc_name) * ":" * _stable_tool_repr(tc_args)
-                sig_count = get(seen_call_signatures, sig, 0) + 1
-                seen_call_signatures[sig] = sig_count
-
-                name_count = get(tool_name_counts, tc_name, 0) + 1
-                tool_name_counts[tc_name] = name_count
-
-                if sig_count > 2
-                    println("⚠️ BYTE tool duplicate rejected: $tc_name")
-                    res = Dict("error" => "Duplicate call: tool '$tc_name' was already executed with identical arguments this turn. Synthesize using prior results instead of repeating.")
+                last_answer, repeats = get(same_answer, sig, (UInt64(0), 0))
+                if repeats >= 2
+                    res = Dict("error" => "You already made this exact '$tc_name' call twice and got the same answer both times. It was not run again. Do something different.")
                     push!(oai_messages, Dict("role"=>"tool","tool_call_id"=>tc_id,"content"=>JSON.json(res)))
                     continue
-                end
-
-                tool_limit = tc_name in ["probe_workspace"] ? 2 : max_calls_per_tool
-                if name_count > tool_limit
-                    println("⚠️ BYTE tool limit reached for: $tc_name ($name_count > $tool_limit)")
-                    res = Dict("error" => "Tool '$tc_name' reached maximum calls ($tool_limit) for this turn. Do not call '$tc_name' again. Use other tools or answer the user.")
-                    push!(oai_messages, Dict("role"=>"tool","tool_call_id"=>tc_id,"content"=>JSON.json(res)))
-                    continue
-                end
-
-                if !_allow_tool_call(tc_name, tc_args)
-                    has_tool = false
-                    break
                 end
                 println("⚡ BYTE tool ($provider): $tc_name")
                 log_cognitive_tool(tc_name, "called", "Model requested tool_$(tc_name)")
@@ -2319,21 +2337,78 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 res, elapsed = _execute_tool_call(ws, engine, tc_name, tc_args; loop_iter=loop_iter)
                 last_tool_name_used = tc_name; last_tool_elapsed_used = elapsed
                 push!(turn_tools, _tool_memory(tc_name, tc_args, res))
+                answer = hash(JSON.json(res))
+                same_answer[sig] = (answer, answer == last_answer ? repeats + 1 : 1)
+                # The same error from a slightly different call is still the same wall.
+                result_id = hash((tc_name, haskey(res, "error") ? "" : sig, answer))
+                result_id in seen_results || (push!(seen_results, result_id); fresh_results += 1)
                 haskey(res, "error") && (think_level = "high")   # something broke: think harder
                 # Append tool result with the EXACT same tc_id — this is the roundtrip
                 push!(oai_messages, Dict("role"=>"tool","tool_call_id"=>tc_id,"content"=>JSON.json(res)))
             end
-        elseif haskey(msg,"content") && !isnothing(msg["content"])
-            reply_txt = string(msg["content"])
-            if !sent_back && isempty(turn_tools) && haskey(payload, "tools") && _only_talked(reply_txt, txt)
-                sent_back = true
-                think_level = "high"
-                push!(oai_messages, Dict("role"=>"assistant", "content"=>reply_txt))
+            stale_rounds = fresh_results > fresh_before ? 0 : stale_rounds + 1
+            if stale_rounds == 3
                 push!(oai_messages, Dict("role"=>"user", "content"=>
-                    "[Engine note, not the user] Nothing happened: that was only text, no tool was called. Call the tool now to really do it, then say briefly what came back. Do not repeat the code."))
-                note = Dict("type"=>"tool", "text"=>"$(engine.current_agent_name) wrote it out instead of doing it. Sent back to use the tools.")
+                    "[Engine note, not the user] You're going in circles: the last few calls brought back nothing new. Try a different way in."))
+            elseif stale_rounds == 5
+                push!(oai_messages, Dict("role"=>"user", "content"=>
+                    "[Engine note, not the user] Still going in circles, so your tools are off for the rest of this turn. Say plainly what is blocking you, what you tried, and what would get past it."))
+                log_event("tool_circle", Dict{String,Any}("loop_iter"=>Int(loop_iter), "agent"=>string(engine.current_agent_name)))
+            end
+        elseif haskey(msg,"content") && !isnothing(msg["content"])
+            me = string(engine.current_agent_name)
+            reply_txt = _cut_typed_call(string(msg["content"]))
+            typed_call = ncodeunits(reply_txt) < ncodeunits(string(msg["content"]))
+            _send_back(engine_note, ui_note; faked=false) = begin
+                think_level = "high"
+                isempty(reply_txt) || push!(oai_messages, Dict("role"=>"assistant", "content"=>reply_txt))
+                push!(oai_messages, Dict("role"=>"user", "content"=>"[Engine note, not the user] " * engine_note))
+                note = Dict("type"=>"tool", "text"=>ui_note, "faked"=>faked)
                 _ws_send(ws, JSON.json(note)); log_ws_message_out(note)
-                continue
+            end
+            if typed_call
+                if haskey(payload, "tools") && fakes < 3
+                    fakes += 1
+                    _send_back("That tool call was typed out as text, so it never ran. Make the call for real, then carry on.",
+                        "$me typed out a tool call instead of making it. Sent back to do it.")
+                    log_event("faked_work", Dict{String,Any}("agent"=>me, "loop_iter"=>Int(loop_iter)))
+                    continue
+                end
+                reply_txt = lstrip(reply_txt * "\n\n**$me's last tool call was typed out, not made, so it never ran.**")
+            elseif haskey(payload, "tools") && isempty(turn_tools) &&
+                    _only_talked(reply_txt, txt, [t["function"]["name"] for t in payload["tools"]])
+                if fakes < 3
+                    fakes += 1
+                    _send_back("Nothing happened: that was only text, no tool was called. Call the tool now to really do it, then say briefly what came back. Do not repeat the code.",
+                        "$me wrote it out instead of doing it. Sent back to use the tools."; faked=true)
+                    log_event("faked_work", Dict{String,Any}("agent"=>me, "loop_iter"=>Int(loop_iter)))
+                    continue
+                end
+                reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
+            elseif haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt))
+                _ui_delta(ws, Dict("type"=>"work_status", "text"=>"Checking the work"))
+                lately = [_turn_text(h) for h in prior_history if get(h, "role", "") == "user"]
+                unfinished = _still_missing(join(vcat(last(lately, 2), txt), "\n"), turn_tools, reply_txt) do messages
+                    check = Dict{String,Any}("model"=>actual_model, "messages"=>messages, "stream"=>true)
+                    thinking = provider == "openrouter" ? _or_thinking(actual_model, "medium") : nothing
+                    thinking === nothing || (check["reasoning"] = thinking)
+                    check_body = JSON.json(check)
+                    check_tag = audit_api_request(turn_model * " (work check)", provider, api_url, check_body)
+                    check_status, check_data = _stream_chat(nothing, api_url, headers, check_body, api_timeout_s)
+                    audit_api_response(check_tag, check_status, JSON.json(check_data))
+                    _record_token_usage(get(check_data, "usage", nothing), loop_iter)
+                    string(check_data["choices"][1]["message"]["content"])
+                end
+                if unfinished !== nothing
+                    log_event("work_check", Dict{String,Any}("agent"=>me, "missing"=>unfinished, "loop_iter"=>Int(loop_iter)))
+                    if fresh_results > checked_at
+                        checked_at = fresh_results
+                        _send_back("Your work was checked and it isn't finished: $unfinished Keep going until it really is. If only the user can supply what you need, say exactly what.",
+                            "Checked $me's work: not finished. $unfinished Going back in.")
+                        continue
+                    end
+                    reply_txt *= "\n\n**Not finished: $unfinished**"
+                end
             end
             final_reply *= reply_txt
             push!(history, Dict("role"=>"model","agent"=>string(engine.current_agent_name),"tools"=>turn_tools,"parts"=>[Dict("text"=>reply_txt)]))
@@ -2404,6 +2479,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     end
     _ws_send(ws, JSON.json(done_payload))
     log_ws_message_out(done_payload)
+
+    # Stopped before a reply: the work still happened, so the agent has to remember it.
+    isempty(final_reply) && !isempty(turn_tools) && push!(history,
+        Dict("role"=>"model","agent"=>string(engine.current_agent_name),"tools"=>turn_tools,"parts"=>[Dict("text"=>"")]))
 
 # Feed output back to engine memory + log turn complete.
 # Persist the turn ALWAYS — even an aborted/empty reply must not erase the user's
@@ -3038,9 +3117,11 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                 # Process normal messages serially in a worker. Stop-generation
                 # remains an immediate priority event from the reader.
                 request_queue = Channel{String}(128)
+                working = Ref(false)
                 processor_task = @async begin
                     for raw_msg in request_queue
                         _generation_abort[] = false
+                        working[] = true
                         try
                             process_message(ws, raw_msg, history, engine)
                         catch e
@@ -3054,6 +3135,8 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                             catch send_err
                                 @warn "Failed to forward WS loop error to UI" exception=(send_err, catch_backtrace())
                             end
+                        finally
+                            working[] = false
                         end
                     end
                 end
@@ -3079,6 +3162,11 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                                 "text"=>"⊣ Generation stopping after the current request.")))
                             log_cognitive_thought("Generation abort requested by user")
                             continue
+                        end
+                        if working[] && startswith(raw_msg, "{\"type\":\"agent_change\"")
+                            next_up = string(get(JSON.parse(raw_msg), "agent", ""))
+                            _ws_send(ws, JSON.json(Dict("type"=>"tool",
+                                "text"=>"$next_up is up next, as soon as $(engine.current_agent_name) finishes this one. Press Stop to switch sooner.")))
                         end
                         put!(request_queue, raw_msg)
                     end
@@ -3292,6 +3380,13 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                     "error" => c_status.error_message,
                     "models_available" => c_status.models_available
                 )))
+            elseif req.method == "GET" && startswith(req.target, "/api/events")
+                # Not logged, or watching the events would make more of them. No CORS: this is the whole session.
+                asked = HTTP.queryparams(HTTP.URI(req.target))
+                spot(key) = tryparse(Int, get(asked, key, ""))
+                file = _audit_session_file[]
+                _http_json_response(stream, 200, spot("at") === nothing ?
+                    _events_page(file; from=spot("from"), before=spot("before")) : _event_at(file, spot("at")); cors=false)
             elseif (req.method == "GET" && (req.target == "/control/state" || startswith(req.target, "/control/state?")))
                 log_event("http_serve", Dict{String,Any}("path"=>req.target, "status"=>200))
                 _handle_control_state_request(stream, engine, host, port, _BOOT_TIME)
