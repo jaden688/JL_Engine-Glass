@@ -293,6 +293,8 @@ async def main():
             try:
                 asyncio.ensure_future(run(json.loads(line)))
             except ValueError:
+                if line.strip():    # say so, but never what it was: it can hold a password
+                    say({"type": "browser_error", "text": "The browser was sent something it couldn't read, so it skipped it."})
                 continue
         host.closing = True
         await host.ctx.close()
