@@ -1,6 +1,7 @@
 using Test
 using HTTP
 using JSON
+using SQLite
 using JLEngine
 
 if !isdefined(Main, :BYTE)
@@ -85,17 +86,118 @@ end
     @test saw == Dict()
 end
 
-# OpenRouter lists batch-only versions right beside the real ones, cheaper and otherwise the same. Every message
-# to one of those fails. On 2026-12-30 that was 93 of the 491 models on offer.
-@testset "The model list only has models you can talk to" begin
-    list = Dict("data" => [Dict("id" => "a/good", "endpoints" => ["/api/v1/chat/completions", "/api/v1/responses"]),
-        Dict("id" => "a/good:batch", "endpoints" => ["/api/v1/batches"]), Dict("id" => "a/says-nothing")])
-    server = HTTP.serve!(req -> HTTP.Response(200, JSON.json(list)), "127.0.0.1", 18993; listenany=true, verbose=-1)
+# An agent is no use on a model that can't call tools, answers in pictures, or has no room for what the agent is
+# told, which is about 12,000 tokens before anyone says a word. On 2026-12-30 that was 152 of the 491 on offer,
+# and 93 of those couldn't chat at all.
+_listed(id; tools=true, out=["text"], room=128_000, reach=["/api/v1/chat/completions"]) = Dict("id" => id, "context_length" => room,
+    "endpoints" => reach, "supported_parameters" => tools ? ["temperature", "tools"] : ["temperature"], "architecture" => Dict("output_modalities" => out))
+function _with_server(f, answer)
+    asked = String[]
+    server = HTTP.serve!(req -> (push!(asked, req.target); answer(req)), "127.0.0.1", 18993; listenany=true, verbose=-1)
     try
-        backend = JLEngine.OpenRouterBackend(Dict{String,Any}("api_key" => "k", "models_endpoint" => "http://127.0.0.1:$(HTTP.port(server))/"))
-        @test [m.id for m in JLEngine.fetch_model_catalog(backend)] == ["a/good", "a/says-nothing"]
+        f("http://127.0.0.1:$(HTTP.port(server))", asked)
     finally
         close(server)
+    end
+end
+_ids(backend) = [m.id for m in JLEngine.fetch_model_catalog(backend)]
+
+@testset "The model list only has models that can do the job" begin
+    everything = JSON.json(Dict("data" => [_listed("a/good"), _listed("a/good:batch"; reach=["/api/v1/batches"]), _listed("a/only-talks"; tools=false),
+        _listed("a/draws"; out=["image", "text"]), _listed("a/tiny"; room=16_384), _listed("openrouter/auto"; out=["text", "image"]),
+        _listed("a/fine:free"), _listed("a/gone:free"), _listed("a/unused:free")]))
+    # OpenRouter's own pickers list all that the models behind them can do. A free one that hasn't answered anybody
+    # for half an hour is left out: they come and go, and one was still listed hours after it was taken down.
+    works = ["a/good", "openrouter/auto", "a/fine:free", "a/unused:free"]
+    lately = Dict("a/fine:free" => [(0, 100), (-5, 0)], "a/gone:free" => [(-5, 0), (-5, 0)], "a/unused:free" => [(0, nothing)])
+    answers(list) = function (req)
+        about = match(r"^/models/(.+)/endpoints$", req.target)
+        about === nothing ? list(req) : HTTP.Response(200, JSON.json(Dict("data" => Dict("endpoints" => [Dict("status" => s, "uptime_last_30m" => u) for (s, u) in lately[about[1]]]))))
+    end
+    lists_asked(asked) = filter(!endswith("/endpoints"), asked)
+    openrouter(at, key) = JLEngine.OpenRouterBackend(Dict{String,Any}("api_key" => key, "models_endpoint" => "$at/models"))
+    withenv("OPENROUTER_API_KEY" => nothing) do
+        # With a key it asks which models that key may use, and only falls back to everyone's when that fails.
+        _with_server(answers(req -> HTTP.Response(200, everything))) do at, asked
+            @test _ids(openrouter(at, "k")) == works
+            @test lists_asked(asked) == ["/models/user"]
+            @test count(endswith("/endpoints"), asked) == 3      # only the free ones get checked
+        end
+        _with_server(answers(req -> endswith(req.target, "/user") ? HTTP.Response(401, "{}") : HTTP.Response(200, everything))) do at, asked
+            @test _ids(openrouter(at, "wrong")) == works
+            @test lists_asked(asked)[end] == "/models"
+        end
+        _with_server(answers(req -> HTTP.Response(200, everything))) do at, asked
+            @test _ids(openrouter(at, "")) == works
+            @test lists_asked(asked) == ["/models"]
+        end
+    end
+
+    # The copy kept for when OpenRouter can't be reached loses what is gone, too.
+    db = SQLite.DB()
+    JLEngine.init_model_catalog_table!(db)
+    kept(ids) = [JLEngine.ModelInfo(id, id, "openrouter", 128_000, 0.0, 0.0, true, true, false, false, "") for id in ids]
+    JLEngine._persist_model_catalog_sqlite(kept(["a/old", "a/good"]), db)
+    JLEngine._persist_model_catalog_sqlite(kept(["a/good"]), db)
+    @test [m.id for m in JLEngine._load_model_catalog_sqlite(db)] == ["a/good"]
+end
+
+# The list had six Ollama names baked in, whether Ollama was there or not, and two of them couldn't use tools.
+@testset "Ollama's own models are listed when it's running and they can do the job" begin
+    about = Dict("qwen3:0.6b" => (["completion", "tools", "thinking"], 40_960), "gemma3:270m" => (["completion"], 32_768), "old:7b" => (["completion", "tools"], 8_192))
+    ollama(at) = JLEngine.OllamaBackend(Dict{String,Any}("base_url" => at))
+    answer(says_what_it_can) = function (req)
+        req.target == "/api/tags" && return HTTP.Response(200, JSON.json(Dict("models" => [Dict("name" => n) for n in sort(collect(keys(about)))])))
+        can, room = about[JSON.parse(String(req.body))["model"]]
+        HTTP.Response(200, JSON.json(merge(Dict{String,Any}("model_info" => Dict("general.architecture" => "x", "x.context_length" => room)), says_what_it_can ? Dict("capabilities" => can) : Dict())))
+    end
+    gone = Ref("")
+    _with_server(answer(true)) do at, _
+        found = JLEngine.fetch_model_catalog(ollama(at))
+        @test [m.id for m in found] == ["qwen3:0.6b"]
+        @test found[1].context_length == 40_960 && found[1].supports_reasoning
+        gone[] = at
+    end
+    _with_server(answer(false)) do at, _      # an older Ollama
+        @test _ids(ollama(at)) == ["gemma3:270m", "qwen3:0.6b"]
+    end
+    @test isempty(_ids(ollama(gone[])))
+end
+
+@testset "Typing in a model that can't do the job changes nothing" begin
+    before = BYTE._MODELS[]
+    BYTE._MODELS[] = [Dict{String,Any}("id" => "a/good"), Dict{String,Any}("id" => "ollama:qwen3:latest")]
+    cant_pick(model; now_listed=BYTE._MODELS[], down=false) = BYTE._cant_pick(model, () -> now_listed, _ -> down)
+    try
+        @test cant_pick("a/good") == ""
+        @test cant_pick("ollama:qwen3") == ""
+        @test occursin("a/only-talks", cant_pick("a/only-talks"))
+        @test occursin("Ollama doesn't have phi4", cant_pick("ollama:phi4"))
+        @test cant_pick("a/brand-new"; now_listed=[Dict{String,Any}("id" => "a/brand-new")]) == ""
+        @test occursin("a/good is down", cant_pick("a/good"; down=true))
+        @test cant_pick("ollama:qwen3"; down=true) == ""       # that's OpenRouter's count, not Ollama's
+        BYTE._MODELS[] = Dict{String,Any}[]
+        @test cant_pick("a/anything") == ""      # no list to go by, so let the model answer for itself
+    finally
+        BYTE._MODELS[] = before
+    end
+end
+
+# The first stand-in for a full free model was taken down by its maker on 2026-12-30, hours after it had been working.
+@testset "Only free models that are still there stand in for a full one" begin
+    before = BYTE._MODELS[]
+    first_choice = BYTE._FREE_BACKUPS[1]
+    try
+        BYTE._MODELS[] = [Dict{String,Any}("id" => id) for id in BYTE._FREE_BACKUPS]
+        @test BYTE._free_standins() == BYTE._FREE_BACKUPS
+        BYTE._DEAD[first_choice] = time()
+        @test !(first_choice in BYTE._free_standins())
+        delete!(BYTE._DEAD, first_choice)
+        BYTE._MODELS[] = [Dict{String,Any}("id" => BYTE._FREE_BACKUPS[2])]
+        @test BYTE._free_standins() == [BYTE._FREE_BACKUPS[2]]
+    finally
+        delete!(BYTE._DEAD, first_choice)
+        BYTE._MODELS[] = before
     end
 end
 

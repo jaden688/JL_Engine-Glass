@@ -253,6 +253,7 @@ function _persist_model_catalog_sqlite(models::Vector{ModelInfo}, db::Union{Noth
     now_utc = string(Dates.now(Dates.UTC))
     try
         SQLite.transaction(target_db) do
+            SQLite.execute(target_db, "DELETE FROM model_catalog")      # what left the list leaves the copy too
             for m in models
                 SQLite.execute(target_db, """
                     INSERT INTO model_catalog (
@@ -636,6 +637,28 @@ function stream_chat_completion(
     )
 end
 
+# What an agent needs from a model: it chats, it uses tools, it answers in words, and it has room for what the agent
+# is told, which is about 12,000 tokens before anyone says a word. Anything else has no business in the list.
+const ROOM_NEEDED = 32_000
+function _does_the_job(item)::Bool
+    listed(from, k) = (v = from === nothing ? nothing : get(from, k, nothing); v isa AbstractVector ? v : String[])
+    reach, answers = listed(item, :endpoints), listed(get(item, :architecture, nothing), :output_modalities)
+    words = startswith(String(get(item, :id, "")), "openrouter/") || all(==("text"), answers)    # its own pickers list all that the models behind them can do
+    return (isempty(reach) || "/api/v1/chat/completions" in reach) && "tools" in listed(item, :supported_parameters) &&
+        words && something(get(item, :context_length, nothing), ROOM_NEEDED) >= ROOM_NEEDED
+end
+
+# Nobody has had an answer out of it for half an hour, wherever it runs, by OpenRouter's own count.
+function is_down(backend::OpenRouterBackend, id::AbstractString)::Bool
+    url = String(get(backend.config, "models_endpoint", DEFAULT_OPENROUTER_MODELS_ENDPOINT))
+    spots = try
+        JSON3.read(String(HTTP.get("$url/$id/endpoints"; readtimeout=8, connect_timeout=5, retry=false).body)).data.endpoints
+    catch
+        return false
+    end
+    return !isempty(spots) && all(s -> get(s, :status, 0) < 0 && get(s, :uptime_last_30m, nothing) == 0, spots)
+end
+
 function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=false)::Vector{ModelInfo}
     if !force_refresh && backend.cache.is_valid && (time() - backend.cache.last_fetched < backend.cache.ttl_seconds)
         return backend.cache.models
@@ -651,17 +674,20 @@ function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=fal
 
     models = ModelInfo[]
 
+    # With a key, OpenRouter says which models that key may use. The full list has some that not everyone can.
+    resp = nothing
+    for from in (isempty(api_key) ? [url] : [url * "/user", url])
+        resp = try HTTP.get(from, headers; readtimeout=25) catch e; @warn "Could not get the model list" from exception=e; continue end
+        break
+    end
+
     try
-        resp = HTTP.get(url, headers; readtimeout=25)
-        if resp.status == 200
+        if resp !== nothing
             data = JSON3.read(String(resp.body))
             if haskey(data, :data) && data.data isa AbstractVector
                 for item in data.data
                     id = String(get(item, :id, ""))
-                    isempty(id) && continue
-                    # Batch-only versions sit in the same list and cost less, but every message to one fails.
-                    reach = get(item, :endpoints, nothing)
-                    reach isa AbstractVector && !isempty(reach) && !("/api/v1/chat/completions" in reach) && continue
+                    (isempty(id) || !_does_the_job(item)) && continue
                     name = String(get(item, :name, id))
                     ctx = Int(get(item, :context_length, 4096))
 
@@ -699,8 +725,12 @@ function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=fal
             end
         end
     catch e
-        @warn "OpenRouter live catalog query failed, falling back to cache" exception=e
+        @warn "Could not read the model list" exception=e
     end
+    # Free models come and go, and stay in OpenRouter's list for a while after, so each of those gets checked.
+    free = [m.id for m in models if endswith(m.id, ":free")]
+    gone = Set(id for (id, down) in zip(free, asyncmap(id -> is_down(backend, id), free)) if down)
+    filter!(m -> !(m.id in gone), models)
 
     # If live fetch succeeded, cache in memory and SQLite
     if !isempty(models)
@@ -712,7 +742,7 @@ function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=fal
     end
 
     # Fallback to SQLite cache
-    cached_db_models = _load_model_catalog_sqlite()
+    cached_db_models = filter(m -> m.supports_tools && m.context_length >= ROOM_NEEDED && !endswith(m.id, ":batch"), _load_model_catalog_sqlite())
     if !isempty(cached_db_models)
         backend.cache.models = cached_db_models
         backend.cache.is_valid = true
@@ -722,7 +752,6 @@ function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=fal
     # Fallback to baseline default models
     return [
         ModelInfo("deepseek/deepseek-v4-flash", "DeepSeek V4 Flash", "openrouter", 64000, 0.14, 0.28, true, true, false, false, "Default OpenRouter model"),
-        ModelInfo("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet", "openrouter", 200000, 3.0, 15.0, true, true, true, true, "State of the art reasoning model"),
         ModelInfo("openai/gpt-4o", "GPT-4o", "openrouter", 128000, 2.5, 10.0, true, true, true, false, "Omni general-purpose intelligence"),
         ModelInfo("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B Instruct", "openrouter", 131072, 0.12, 0.30, true, true, false, false, "Leading open-weight model"),
     ]
@@ -885,23 +914,22 @@ end
 
 function fetch_model_catalog(backend::OllamaBackend; force_refresh::Bool=false)::Vector{ModelInfo}
     base_url = String(get(backend.config, "base_url", get(backend.config, "ollama_endpoint", "http://127.0.0.1:11434")))
-    url = "$(base_url)/api/tags"
-
-    try
-        resp = HTTP.get(url; readtimeout=5)
-        if resp.status == 200
-            data = JSON.parse(String(resp.body))
-            models = ModelInfo[]
-            for m in get(data, "models", [])
-                name = String(get(m, "name", ""))
-                isempty(name) && continue
-                push!(models, ModelInfo(name, name, "ollama", 8192, 0.0, 0.0, true, true, false, false, "Local Ollama model"))
-            end
-            return models
-        end
+    quick = (readtimeout=5, connect_timeout=1, retry=false)      # it's on this computer, so it answers right away or it isn't there
+    names = try
+        [String(m["name"]) for m in JSON.parse(String(HTTP.get("$base_url/api/tags"; quick...).body))["models"]]
     catch
+        return ModelInfo[]
     end
-    return [ModelInfo("llama3", "Llama 3", "ollama", 8192, 0.0, 0.0, true, true, false, false, "Local Ollama model")]
+    found = asyncmap(names) do name
+        about = try JSON.parse(String(HTTP.post("$base_url/api/show", [], JSON.json(Dict("model"=>name)); quick...).body)) catch; return nothing end
+        can = get(about, "capabilities", nothing)
+        room = [Int(v) for (k, v) in something(get(about, "model_info", nothing), Dict()) if endswith(k, ".context_length") && v isa Number]
+        room = isempty(room) ? ROOM_NEEDED : first(room)
+        # An older Ollama doesn't say what a model can do. Then the model gets to answer for itself.
+        (can === nothing || "tools" in can) && room >= ROOM_NEEDED || return nothing
+        return ModelInfo(name, name, "ollama", room, 0.0, 0.0, true, true, can !== nothing && "vision" in can, can !== nothing && "thinking" in can, "On this computer, through Ollama")
+    end
+    return ModelInfo[m for m in found if m !== nothing]
 end
 
 function test_connection(backend::OllamaBackend)::ConnectionStatus

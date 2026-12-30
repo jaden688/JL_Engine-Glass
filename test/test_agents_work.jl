@@ -21,6 +21,10 @@ HTTP.WebSockets.send(ws::FakeSocket, msg) = (push!(ws.sent, String(msg)); nothin
 _says(text) = Dict("content" => text)
 _calls(tool, args=Dict()) = Dict("tool_calls" => [Dict("index" => 0, "id" => "call_1", "type" => "function",
     "function" => Dict("name" => tool, "arguments" => JSON.json(args)))])
+# How a real Ollama 0.40 sends it: one piece of JSON a line, whole tool calls with their arguments already unpacked.
+_the_ollama_way(delta) = [Dict("model" => "fake", "message" => Dict("role" => "assistant", "content" => something(get(delta, "content", nothing), ""),
+        "tool_calls" => [Dict("function" => Dict("index" => 0, "name" => c["function"]["name"], "arguments" => JSON.parse(c["function"]["arguments"]))) for c in get(delta, "tool_calls", [])]), "done" => false),
+    Dict("model" => "fake", "message" => Dict("role" => "assistant", "content" => ""), "done" => true, "done_reason" => "stop", "prompt_eval_count" => 9000, "eval_count" => 5)]
 _refuses(message; code=400) = HTTP.Response(code, JSON.json(Dict("error" => Dict("code" => code, "message" => message))))
 _verdict(done, missing="") = JSON.json(Dict("done" => done, "missing" => missing))
 _last_text(r) = r.history[end]["parts"][1]["text"]
@@ -30,30 +34,35 @@ _tools_used(h) = [t["name"] for t in h["tools"]]
 Run one real turn against a scripted model. `script` is the agent's replies in order, or a function of
 (step, request). A reply can also be `_refuses(...)`. `verdicts` is what the work check answers, in order. `before` is the chat so far.
 """
-function _turn(script, message; verdicts=[_verdict(true)], before=Any[], chat_mode=false)
+function _turn(script, message; verdicts=[_verdict(true)], before=Any[], chat_mode=false, like_ollama=false, model="ollama:fake", nobody_home=false)
     asked, checks = Any[], Any[]
     server = HTTP.serve!("127.0.0.1", 18990; listenany=true, verbose=-1) do req
         body = JSON.parse(String(req.body))
         checking = startswith(body["messages"][1]["content"], "You check an agent's work")
         push!(checking ? checks : asked, body)
-        delta = checking ? _says(verdicts[min(length(checks), length(verdicts))]) :
+        verdict = verdicts[min(max(length(checks), 1), length(verdicts))]
+        delta = checking ? _says(verdict isa Function ? verdict() : verdict) :
             script isa Function ? script(length(asked), body) : script[min(length(asked), length(script))]
         delta isa HTTP.Response && return delta
+        like_ollama && return HTTP.Response(200, ["Content-Type" => "application/x-ndjson"], join([JSON.json(piece) * "\n" for piece in _the_ollama_way(delta)]))
         line = JSON.json(Dict("model" => "fake", "choices" => [Dict("index" => 0, "delta" => delta, "finish_reason" => "stop")]))
         return HTTP.Response(200, ["Content-Type" => "text/event-stream"], "data: $line\n\ndata: [DONE]\n\n")
     end
+    nobody_home && close(server)
     db = withenv(() -> JLEngine._open_memory_db(_ENGINE_ROOT), "SPARKBYTE_STATE_DIR" => mktempdir())
     before_db, before_model = BYTE._state[:db], BYTE._current_model
     history, socket = copy(before), FakeSocket(String[])
     try
         BYTE._state[:db] = db
-        BYTE._set_backend_model!("ollama:fake")
+        BYTE._set_backend_model!(model)
         BYTE._generation_abort[] = false   # the server clears this before every message
         engine = JLEngine.JLEngineCore(JLEngine.EngineConfig(root_dir=joinpath(_ENGINE_ROOT, "data")))
-        withenv("OLLAMA_OPENAI_ENDPOINT" => nothing, "OLLAMA_BASE_URL" => "http://127.0.0.1:$(HTTP.port(server))") do
+        at = "http://127.0.0.1:$(HTTP.port(server))"
+        began = time()
+        withenv("OLLAMA_OPENAI_ENDPOINT" => (like_ollama ? nothing : at * "/v1"), "OLLAMA_BASE_URL" => at) do
             BYTE.process_message(socket, JSON.json(Dict("type" => "user_msg", "text" => message, "chat_mode" => chat_mode)), history, engine)
         end
-        return (; asked, checks, history, sent=socket.sent, reloaded=BYTE._load_recent_conversation_history())
+        return (; asked, checks, history, sent=socket.sent, took=time() - began, picked=BYTE._current_model, reloaded=BYTE._load_recent_conversation_history())
     finally
         BYTE._state[:db] = before_db
         BYTE._set_backend_model!(before_model)
@@ -218,9 +227,87 @@ end
         end
     end
 
+    # Asked the usual way, Ollama keeps 4,096 tokens and drops the rest. The agent lost its name and its tools.
+    @testset "Ollama is asked for enough room, and its answers are understood" begin
+        r = _turn([_calls("get_os_info"), _says("It's a computer.")], "what am I running"; like_ollama=true)
+        @test _last_text(r) == "It's a computer."
+        @test _tools_used(r.history[end]) == ["get_os_info"]
+        first_ask, second = r.asked[1], r.asked[2]
+        @test first_ask["options"]["num_ctx"] >= 32_000 && haskey(first_ask["options"], "temperature")
+        @test length(first_ask["tools"]) >= 17 && !haskey(first_ask, "tool_choice")
+        call, answer = second["messages"][end-1], second["messages"][end]
+        @test call["tool_calls"][1]["function"]["arguments"] isa AbstractDict
+        @test answer["role"] == "tool" && answer["tool_name"] == "get_os_info"
+        # Two calls at once stay two calls.
+        two = [Dict("function" => Dict("name" => n, "arguments" => Dict("n" => n))) for n in ("a", "b")]
+        piece = BYTE._ollama_piece(Dict("message" => Dict("content" => "", "tool_calls" => two)), 1)
+        @test [c["index"] for c in piece["choices"][1]["delta"]["tool_calls"]] == [2, 3]
+        picture = Dict("role" => "user", "content" => [Dict("type" => "text", "text" => "what is it"), Dict("type" => "image_url", "image_url" => Dict("url" => "data:image/png;base64,QUJD"))])
+        sent = BYTE._ollama_body(Dict("model" => "x", "messages" => [picture]))["messages"][1]
+        @test sent["content"] == "what is it" && sent["images"] == ["QUJD"]
+    end
+
+    # It used to say the connection timed out, and to check the internet.
+    @testset "Ollama that isn't running says so" begin
+        r = _turn([], "hey"; like_ollama=true, nobody_home=true)
+        shown = [d["text"] for d in JSON.parse.(r.sent) if get(d, "type", "") == "spark"]
+        @test length(shown) == 1 && occursin("Ollama isn't running", shown[1]) && !occursin("internet", shown[1])
+    end
+
+    @testset "A model that isn't there is taken off the list" begin
+        try
+            r = _turn([_refuses("model 'fake' not found"; code=404)], "hey")
+            @test any(m -> occursin("isn't there", m), r.sent)
+            @test !BYTE._worth_offering("ollama:fake")
+        finally
+            delete!(BYTE._DEAD, "ollama:fake")
+        end
+    end
+
+    # nemotron-3.5-super-vl:free was taken down on 2026-12-30 while it was the picked model. A full one is only
+    # stood in for, but one that is gone would fail on every message from then on.
+    @testset "A free model that is gone is swapped for good, for the one that answers" begin
+        settings, listed = JLEngine.GLOBAL_CONFIG_MANAGER[], BYTE._MODELS[]
+        second_choice = BYTE._FREE_BACKUPS[2]
+        try
+            withenv("DEFAULT_OPENROUTER_MODEL" => nothing) do
+                JLEngine.load_config(nothing, joinpath(mktempdir(), ".env"))
+                BYTE._MODELS[] = Dict{String,Any}[]
+                full = _refuses("busy"; code=429)
+                r = _turn([_refuses("Not Found"; code=404), full, full, _says("Here.")], "hey"; model="ollama:gone:free")
+                @test _last_text(r) == "Here." && r.picked == second_choice
+                @test any(m -> occursin("gone:free is gone", m), r.sent)
+                @test JLEngine.get_config_dict()["current_model"] == second_choice
+                r = _turn([full, full, full, full, full, full, _says("Here.")], "hey"; model="ollama:busy:free")
+                @test _last_text(r) == "Here." && any(m -> occursin("so whatever OpenRouter has free is taking this one", m), r.sent)
+                r = _turn([full, full, _says("Here.")], "hey"; model="ollama:busy:free")
+                @test _last_text(r) == "Here." && r.picked == "ollama:busy:free"
+            end
+        finally
+            JLEngine.GLOBAL_CONFIG_MANAGER[] = settings
+            BYTE._MODELS[] = listed
+            delete!(BYTE._DEAD, "ollama:gone:free")
+        end
+    end
+
     @testset "Out of credit says what to do about it" begin
         r = _turn([_refuses("Insufficient credits. Add more using https://openrouter.ai/settings/credits"; code=402)], "hey")
         @test any(m -> occursin("Not enough OpenRouter credit", m) && occursin("Free", m), r.sent)
+    end
+
+    # Keys can be made to last a day. On 2026-12-30 one ran out in the middle of things.
+    @testset "A key that ran out says so, and where to get another" begin
+        says = BYTE._what_went_wrong("401", "openrouter", "z-ai/glm-5.3:free", "API key expired.")
+        @test all(part -> occursin(part, says), ("API key expired", "openrouter.ai/keys", "Settings")) && !occursin("ERROR", says)
+        # Ollama has keys of its own, and OpenRouter's page is no help with those.
+        r = _turn([_refuses("unauthorized"; code=401)], "hey")
+        @test any(m -> occursin("unauthorized", m), r.sent) && !any(m -> occursin("openrouter.ai/keys", m), r.sent)
+    end
+
+    @testset "A model that is full says so, in the provider's own words" begin
+        r = _turn([_refuses("Rate limit exceeded: free-models-per-day."; code=429)], "hey")
+        shown = [d["text"] for d in JSON.parse.(r.sent) if get(d, "type", "") == "spark"]
+        @test length(shown) == 1 && occursin("can't take this right now", shown[1]) && occursin("free-models-per-day", shown[1])
     end
 
     @testset "Unfinished work is sent back with what is missing" begin
@@ -275,6 +362,15 @@ end
         @test _last_text(r) == "It's Windows."
     end
 
+    # A free model thought for three and a half minutes about whether a page heading had been answered.
+    @testset "A check that takes forever never holds up the reply" begin
+        withenv("BYTE_CHECK_TIMEOUT_S" => "2") do
+            r = _turn([_calls("get_os_info"), _says("It's Windows.")], "what am I running"; verdicts=[() -> (sleep(12); _verdict(false, "more"))])
+            @test _last_text(r) == "It's Windows." && length(r.asked) == 2
+            @test r.took < 10
+        end
+    end
+
     @testset "Banter is left alone" begin
         r = _turn([_says(_reply("banter"))], ":3")
         @test length(r.asked) == 1
@@ -326,7 +422,7 @@ end
             catch      # hung up on
             end
         end
-        ask(limit) = BYTE._stream_chat(nothing, "http://127.0.0.1:$(HTTP.port(server))/", Pair{String,String}[], "{}", limit)
+        ask(limit; at_most=Inf) = BYTE._stream_chat(nothing, "http://127.0.0.1:$(HTTP.port(server))/", Pair{String,String}[], "{}", limit; at_most)
         try
             pieces = 8
             @test ask(2)[2]["choices"][1]["message"]["content"] == "1 2 3 4 5 6 7 8 "
@@ -336,6 +432,13 @@ end
             quiet = try ask(2) catch e; e end
             @test occursin("Timeout", string(quiet))
             @test time() - began < 6
+
+            # The work check gets a set time, however much it still has to say.
+            pieces = 20
+            began = time()
+            @test (try ask(60; at_most=2.0) catch e; e end) isa HTTP.Exceptions.TimeoutError
+            @test time() - began < 5
+            pieces = -2
 
             # Stop has to work on a model that has gone quiet, too.
             began = time()
@@ -347,6 +450,22 @@ end
             BYTE._generation_abort[] = false
             close(server)
         end
+    end
+
+    @testset "An answer with nothing in it is asked for again, once" begin
+        thought_only = Dict("reasoning" => "Which tool do I need?")
+        shown(r) = [d["text"] for d in JSON.parse.(r.sent) if get(d, "type", "") == "spark"]
+        for blank in (_says(""), thought_only)
+            r = _turn([blank, _says("Here I am.")], "hey you")
+            @test length(r.asked) == 2 && shown(r) == ["Here I am."]
+            r = _turn([blank], "hey you")
+            @test length(r.asked) == 2 && length(shown(r)) == 1
+            @test occursin("sent back nothing", shown(r)[1]) && !occursin("Dict", shown(r)[1]) && !occursin("ERROR", shown(r)[1])
+        end
+        # Quiet after real work: it is told to finish the job. A good answer in between starts the count again.
+        r = _turn([_calls("get_os_info"), _says(""), _calls("get_os_info"), _says(""), _says("It's all there.")], "what system is this, look")
+        @test length(r.asked) == 5 && _last_text(r) == "It's all there."
+        @test all(q -> startswith(q["messages"][end]["content"], "[Engine note") , r.asked[[3, 5]])
     end
 
     @testset "Stopping before the first word is not an error" begin

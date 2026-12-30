@@ -320,8 +320,9 @@ function run_standalone_engine()
         elseif startswith(cmd, "/model")
             parts = split(cmd)
             if length(parts) > 1
-                BYTE_mod._current_model = String(parts[2])
-                println(GREEN * "⚡ Active model set to: $(BYTE_mod._current_model)" * RESET)
+                why = BYTE_mod._cant_pick(parts[2])
+                isempty(why) && BYTE_mod._set_backend_model!(parts[2])
+                println(isempty(why) ? GREEN * "⚡ Active model set to: $(BYTE_mod._current_model)" * RESET : RED * why * RESET)
             end
             continue
         elseif lowercase(cmd) == "/status"
