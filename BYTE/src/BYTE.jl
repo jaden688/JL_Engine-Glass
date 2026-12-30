@@ -350,18 +350,22 @@ _stopped_to_ask(reply::AbstractString) = occursin(r"(?i)\b(want me to|should i|s
 
 const _CHECK_RULES = """
 You check an agent's work for the person who asked for it. Answer with JSON only: {"done": true or false, "missing": "one short sentence"}
+Check the newest message only. Anything before it has already been answered, so never ask for it again. The one exception is a newest message that points back ("do it", "keep going", "why did you stop"): then what it points to is the job.
 Judge by what the tools brought back, never by what the agent says it did.
 A result that only claims it worked, with nothing real in it, proves nothing.
-done is false when something the user asked for is missing, failed, or was only offered ("want me to...?").
+done is false when something the newest message asked for is missing, failed, or was only offered ("want me to...?").
 done is true when the request is met, when it was only chat or a question and it got answered, or when the agent needs something only the user has and said exactly what.
 Never ask for more than the user asked for."""
 # What is still missing from the job, or nothing when it is finished. A check that breaks never blocks the reply.
-function _still_missing(ask_model, asked::AbstractString, work, reply::AbstractString)
+# `before` is how the chat got here, `reply` is everything the user has been told since they asked.
+function _still_missing(ask_model, asked::AbstractString, work, reply::AbstractString; before::AbstractString="")
     try
         did = join(["- $(t["name"]) $(JSON.json(t["args"])) came back: $(t["result"])" for t in last(work, 15)], "\n")
         answer = ask_model(Any[
             Dict("role"=>"system", "content"=>_CHECK_RULES),
-            Dict("role"=>"user", "content"=>"THE USER ASKED (newest last):\n$asked\n\nTOOLS THE AGENT RAN:\n$(isempty(did) ? "none" : did)\n\nTHE AGENT'S REPLY:\n$(first(reply, 6000))")])
+            Dict("role"=>"user", "content"=>(isempty(before) ? "" : "EARLIER, ALREADY ANSWERED:\n$before\n\n") *
+                "THE NEWEST MESSAGE, CHECK THIS ONE:\n$asked\n\nTOOLS THE AGENT RAN FOR IT:\n$(isempty(did) ? "none" : did)\n\n" *
+                "WHAT THE AGENT HAS TOLD THE USER:\n$(length(reply) > 9000 ? first(reply, 4500) * "\n[...]\n" * last(reply, 4500) : reply)")])
         found = match(r"\{.*\}"s, answer)
         found === nothing && return nothing
         verdict = JSON.parse(found.match)
@@ -2057,6 +2061,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     fakes = 0                              # replies in a row that only acted the work out
     fresh_results = 0                      # results this turn had not seen before
     checked_at = -1                        # fresh_results the last time unfinished work was sent back
+    sent_back = 0                          # times the work check has sent it back
+    told = String[]                        # replies the user already saw this turn, before the agent went back in
     stale_rounds = 0                       # rounds in a row that brought back nothing new
     seen_results = Set{UInt64}()
     same_answer = Dict{String,Tuple{UInt64,Int}}()   # call => (its last answer, times in a row)
@@ -2361,6 +2367,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             typed_call = ncodeunits(reply_txt) < ncodeunits(string(msg["content"]))
             _send_back(engine_note, ui_note; faked=false) = begin
                 think_level = "high"
+                faked || isempty(reply_txt) || push!(told, reply_txt)
                 isempty(reply_txt) || push!(oai_messages, Dict("role"=>"assistant", "content"=>reply_txt))
                 push!(oai_messages, Dict("role"=>"user", "content"=>"[Engine note, not the user] " * engine_note))
                 note = Dict("type"=>"tool", "text"=>ui_note, "faked"=>faked)
@@ -2387,8 +2394,9 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
             elseif haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt))
                 _ui_delta(ws, Dict("type"=>"work_status", "text"=>"Checking the work"))
-                lately = [_turn_text(h) for h in prior_history if get(h, "role", "") == "user"]
-                unfinished = _still_missing(join(vcat(last(lately, 2), txt), "\n"), turn_tools, reply_txt) do messages
+                before = join([get(h, "role", "") == "user" ? "User: " * first(_turn_text(h), 500) : "Agent: " * last(_turn_text(h), 400)
+                    for h in last(prior_history, 4)], "\n")
+                unfinished = _still_missing(txt, turn_tools, join(vcat(told, reply_txt), "\n\n"); before) do messages
                     check = Dict{String,Any}("model"=>actual_model, "messages"=>messages, "stream"=>true)
                     thinking = provider == "openrouter" ? _or_thinking(actual_model, "medium") : nothing
                     thinking === nothing || (check["reasoning"] = thinking)
@@ -2401,8 +2409,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 end
                 if unfinished !== nothing
                     log_event("work_check", Dict{String,Any}("agent"=>me, "missing"=>unfinished, "loop_iter"=>Int(loop_iter)))
-                    if fresh_results > checked_at
-                        checked_at = fresh_results
+                    if fresh_results > checked_at && sent_back < 4
+                        checked_at = fresh_results; sent_back += 1
                         _send_back("Your work was checked and it isn't finished: $unfinished Keep going until it really is. If only the user can supply what you need, say exactly what.",
                             "Checked $me's work: not finished. $unfinished Going back in.")
                         continue
