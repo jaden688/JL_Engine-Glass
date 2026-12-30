@@ -26,6 +26,17 @@ function _send_everyone(line::AbstractString)
     end
 end
 
+# Playwright ends its log with clean-up notes and a blank line, so the last line never says what went wrong.
+function _browser_why(lines)
+    lines = filter(!isempty, strip.(lines))
+    for l in lines
+        part = match(r"error while loading shared libraries: ([^\s:]+)", l)
+        part === nothing || return "this computer is missing $(part[1]), which every browser needs. Installing Chrome or Chromium brings it along."
+    end
+    i = findlast(l -> occursin(r"^[\w.]*(Error|Exception): ", l), lines)
+    return isempty(lines) ? "no details" : String(first(lines[something(i, lastindex(lines))], 400))
+end
+
 function _browser_start!()
     lock(_BROWSER_START_LOCK) do
         proc = _BROWSER[]
@@ -67,7 +78,7 @@ function _browser_start!()
         timedwait(() -> _BROWSER_READY[] || !process_running(proc), 300)
         if !_BROWSER_READY[]
             process_running(proc) && kill(proc)
-            why = try strip(last(readlines(log_file))) catch; "no details" end
+            why = try _browser_why(readlines(log_file)) catch; "no details" end
             error("The browser didn't start: $why")
         end
         return proc

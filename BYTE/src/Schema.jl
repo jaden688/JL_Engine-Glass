@@ -83,7 +83,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
     ),
     Dict(
         "name" => "forge_new_tool",
-        "description" => "Create a brand-new Julia tool, load it live into the runtime immediately, register it in dispatch so it can be called right away, and write a test stub. The `code` field MUST define a function named `tool_<name>(args)` where args is a Dict — e.g. if name is 'greet_user', code must contain `function tool_greet_user(args) ... end`. The tool is available to call instantly after forging — no restart needed.",
+        "description" => "Make a brand-new Julia tool. It goes live and joins your tool list right away, so the next step is to call it by its name like any other tool, never through execute_code or run_command. The `code` field MUST define a function named `tool_<name>(args)` where args is a Dict — e.g. if name is 'greet_user', code must contain `function tool_greet_user(args) ... end`.",
         "parameters" => Dict(
             "type" => "OBJECT",
             "properties" => Dict(
@@ -195,7 +195,10 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
                 "webhook_url" => Dict("type" => "STRING", "description" => "Discord webhook URL (overrides DISCORD_WEBHOOK_URL env var)"),
                 "username"    => Dict("type" => "STRING", "description" => "Display name for the bot post (default: SparkByte)"),
                 "avatar_url"  => Dict("type" => "STRING", "description" => "Avatar image URL for the post"),
-                "embeds"      => Dict("type" => "ARRAY",  "description" => "Rich embed objects — title, description, color, fields, url, thumbnail, footer")
+                "embeds"      => Dict("type" => "ARRAY",  "description" => "Rich embed objects — title, description, color, fields, url, thumbnail, footer",
+                    "items" => Dict("type" => "OBJECT", "properties" => Dict(
+                        "title" => Dict("type" => "STRING"), "description" => Dict("type" => "STRING"),
+                        "url" => Dict("type" => "STRING"), "color" => Dict("type" => "INTEGER", "description" => "Colour as one number"))))
             ),
             "required" => []
         )
@@ -216,3 +219,38 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
     ),
 
 ])]
+
+# ── Tools every model accepts ────────────────────────────────────────────────
+# Claude and GPT turn down the whole message over one badly written tool, at any depth: "STRING" in capitals, or
+# a list that doesn't say what's in it. DeepSeek and Gemini never mind. So every level is put right on the way
+# out, tools forged by agents included.
+const _SCHEMA_TYPES = Dict("string"=>"string", "integer"=>"integer", "int"=>"integer", "number"=>"number",
+    "float"=>"number", "double"=>"number", "boolean"=>"boolean", "bool"=>"boolean", "array"=>"array",
+    "list"=>"array", "object"=>"object", "dict"=>"object", "map"=>"object")
+function _clean_schema(given, depth::Int=0)::Dict{String,Any}
+    given isa AbstractDict || return Dict{String,Any}("type"=>"string", "description"=>string(something(given, "")))
+    has(k) = haskey(given, k)
+    kind = get(given, "type", has("properties") ? "object" : has("items") ? "array" : "string")
+    kind isa AbstractVector && (kind = first(vcat(filter(!=("null"), kind), "string")))
+    kind = get(_SCHEMA_TYPES, lowercase(string(kind)), "string")
+    out = Dict{String,Any}("type"=>kind)
+    has("description") && (out["description"] = string(given["description"]))
+    has("enum") && given["enum"] isa AbstractVector && !isempty(given["enum"]) && (out["enum"] = collect(given["enum"]))
+    deep = depth >= 12    # a forged schema can contain itself
+    if kind == "array"
+        out["items"] = deep || !has("items") ? Dict{String,Any}("type"=>"string") : _clean_schema(given["items"], depth + 1)
+    elseif kind == "object" && has("properties") && given["properties"] isa AbstractDict && !deep
+        out["properties"] = Dict{String,Any}(string(k) => _clean_schema(v, depth + 1) for (k, v) in given["properties"])
+        needs = get(given, "required", nothing)
+        needs isa AbstractVector && (out["required"] = [string(r) for r in needs if haskey(out["properties"], string(r))])
+    end
+    return out
+end
+function _tool_parameters_schema(tool)
+    given = get(tool, "parameters", nothing)
+    out = given isa AbstractDict ? _clean_schema(merge(Dict{String,Any}(string(k) => v for (k, v) in given), Dict{String,Any}("type"=>"object"))) :
+        Dict{String,Any}("type"=>"object")
+    get!(out, "properties", Dict{String,Any}())
+    get!(out, "required", String[])
+    return out
+end

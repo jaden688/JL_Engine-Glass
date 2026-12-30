@@ -659,6 +659,9 @@ function fetch_model_catalog(backend::OpenRouterBackend; force_refresh::Bool=fal
                 for item in data.data
                     id = String(get(item, :id, ""))
                     isempty(id) && continue
+                    # Batch-only versions sit in the same list and cost less, but every message to one fails.
+                    reach = get(item, :endpoints, nothing)
+                    reach isa AbstractVector && !isempty(reach) && !("/api/v1/chat/completions" in reach) && continue
                     name = String(get(item, :name, id))
                     ctx = Int(get(item, :context_length, 4096))
 
