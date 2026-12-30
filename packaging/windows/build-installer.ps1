@@ -88,7 +88,7 @@ $moved = "$dist\moved check"
 if (Test-Path $moved) { Remove-Item $moved -Recurse -Force }
 Move-Item $stage $moved
 $try = Start-Process "$moved\JL Engine.exe" -ArgumentList '--prepare' -Wait -PassThru
-if ($try.ExitCode) { Get-Content "$env:LOCALAPPDATA\JL Engine\engine.log" -TotalCount 12; throw 'It only works in the folder it was built in.' }
+if ($try.ExitCode) { Get-Content "$env:LOCALAPPDATA\JL Engine\prepare.log" -TotalCount 12; throw 'It only works in the folder it was built in.' }
 Remove-TiedCaches $moved
 Move-Item $moved $stage
 

@@ -25,6 +25,7 @@ static class Program
     public static readonly string Home = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JL Engine");
     public static readonly string LogFile = Path.Combine(Home, "engine.log");
+    static readonly string PrepareLog = Path.Combine(Home, "prepare.log");   // its own, so an open copy never blocks it
 
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
@@ -80,7 +81,7 @@ static class Program
     // Run once by the installer so the first real start is quick.
     static int Prepare()
     {
-        using (var log = new StreamWriter(LogFile, false, new UTF8Encoding(false)))
+        using (var log = new StreamWriter(PrepareLog, false, new UTF8Encoding(false)))
         using (var p = new Process { StartInfo = Julia("-e \"using JLEngine\"", 8081) })
         {
             DataReceivedEventHandler keep = (s, e) => { if (e.Data != null) lock (log) log.WriteLine(e.Data); };
