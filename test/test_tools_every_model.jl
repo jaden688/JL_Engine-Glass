@@ -112,3 +112,22 @@ end
         BYTE._OR_CAPS[], BYTE._OR_CAPS_AT[] = before
     end
 end
+
+# A free model forged a good tool on 2026-12-30, then spent over twenty calls looking for a way to run it.
+# The forge had told it the tool was "registered in dispatch".
+@testset "After forging, an agent is told how to use its new tool" begin
+    root = BYTE._project_root[]
+    BYTE._project_root[] = ""      # keeps the test's tool out of the saved ones
+    try
+        made = BYTE.tool_forge_new_tool(Dict("name" => "say_twice", "code" => "function tool_say_twice(args)\n    Dict(\"said\" => args[\"word\"]^2)\nend",
+            "parameters" => Dict("type" => "object", "properties" => Dict("word" => Dict("type" => "string")), "required" => ["word"])))
+        @test occursin("Call say_twice", made["result"])
+        @test occursin("\"word\"", made["result"])
+        @test !occursin("dispatch", made["result"])
+        @test BYTE.dispatch("say_twice", Dict("word" => "ha"))["said"] == "haha"
+    finally
+        BYTE._project_root[] = root
+        delete!(BYTE.TOOL_MAP, "say_twice")
+        filter!(d -> d["name"] != "say_twice", BYTE.DYNAMIC_SCHEMA)
+    end
+end

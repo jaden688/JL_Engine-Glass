@@ -1084,7 +1084,9 @@ function tool_forge_new_tool(args)
             try; hook(name, code, description); catch e; @warn "Forge hook failed" exception=(e, catch_backtrace()); end
         end
 
-        live = Dict{String,Any}("result" => "Tool '$name' is LIVE. Eval succeeded — registered in dispatch, logged to test file.")
+        takes = keys(_tool_parameters_schema(Dict("parameters" => parameters))["properties"])
+        live = Dict{String,Any}("result" => "Tool '$name' is live and in your tool list now. Call $name yourself, the same way you call read_file, " *
+            (isempty(takes) ? "with no arguments." : "with $(JSON.json(Dict(k => "..." for k in takes)))."))
         isempty(note) || (live["first_try"] = note)
         live
     catch e
@@ -1269,7 +1271,7 @@ function tool_recall(args)
         isempty(rows) && return Dict("result" => "No tools indexed yet.")
         lines = ["$(r.is_dynamic==1 ? "⚡forged" : "builtin") | $(r.name) | calls=$(r.call_count) | $(first(string(r.description),100))"
                  for r in eachrow(rows)]
-        return Dict("result" => join(lines, "\n"), "count" => nrow(rows))
+        return Dict("result" => join(lines, "\n") * "\nEvery one of these is in your tool list. Call it by its name.", "count" => nrow(rows))
 
     elseif mode == "telemetry"
         rows = isempty(q) ?

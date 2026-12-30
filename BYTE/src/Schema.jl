@@ -83,7 +83,7 @@ const TOOLS_SCHEMA = [Dict("function_declarations" => [
     ),
     Dict(
         "name" => "forge_new_tool",
-        "description" => "Create a brand-new Julia tool, load it live into the runtime immediately, register it in dispatch so it can be called right away, and write a test stub. The `code` field MUST define a function named `tool_<name>(args)` where args is a Dict — e.g. if name is 'greet_user', code must contain `function tool_greet_user(args) ... end`. The tool is available to call instantly after forging — no restart needed.",
+        "description" => "Make a brand-new Julia tool. It goes live and joins your tool list right away, so the next step is to call it by its name like any other tool, never through execute_code or run_command. The `code` field MUST define a function named `tool_<name>(args)` where args is a Dict — e.g. if name is 'greet_user', code must contain `function tool_greet_user(args) ... end`.",
         "parameters" => Dict(
             "type" => "OBJECT",
             "properties" => Dict(
