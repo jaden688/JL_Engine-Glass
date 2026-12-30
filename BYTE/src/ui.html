@@ -3135,7 +3135,7 @@ function webulaSelectProject(name){
 function webulaBackToProject(){
   send({type:'builder_cmd',cmd:'project_select',name:webulaProjectName});
 }
-let webulaFiles=[];
+let webulaFiles=[],webulaTreeSeen=false;
 let webulaFileSizes=new Map(); // File path -> actual byte size
 let webulaMounted=new Map();
 let webulaMountName='';
@@ -3144,7 +3144,7 @@ let webulaGraphSignature='';
 let webulaCurrentGraph={nodes:[],links:[]};
 const webulaColors={folder:'#55d4ec',code:'#57ebc6',config:'#efae72',doc:'#aa8bfa',image:'#ed68c5',external:'#aa7dfb',file:'#93aed8'};
 function webulaReceiveTree(files,fileSizes={}){
-  webulaFiles=Array.isArray(files)?files.filter(x=>typeof x==='string'):[];
+  webulaFiles=Array.isArray(files)?files.filter(x=>typeof x==='string'):[];webulaTreeSeen=true;
   // A size of 0 is meaningful; missing and inaccessible sizes stay unknown.
   webulaFileSizes=new Map(Object.entries(fileSizes||{}).filter(([path,bytes])=>
     Number.isFinite(bytes)&&bytes>=0));
@@ -3483,6 +3483,7 @@ function webulaRender(force=false){
     countEl.title='All indexed file nodes are shown unless you explicitly reduce Graph Depth. Dependency filters can hide relationship types. Every hidden relationship appears in the parsed-vs-shown count.';
     countEl.style.color=graphFileCount===files.length&&shownDeps===allDependencyCount?'#91f1bd':'#e4cb77';
     $('webula-graph-empty').style.display=files.length?'none':'block';
+    if(webulaTreeSeen&&!files.length)$('webula-graph-empty').textContent='Nothing in this project yet. Ask an agent to make something and it shows up here.';
   }
   if(_currentCenterTab!=='webula')return;
   if(typeof ForceGraph3D!=='function'){
