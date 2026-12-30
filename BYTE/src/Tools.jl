@@ -826,6 +826,25 @@ function _forge_enabled()::Bool
     return !(v in ("1", "true", "yes", "on"))
 end
 
+# A new tool gets one run on made-up input. That tests its code, not the input: a tool that says there is no
+# file called "test" is doing its job. Only a fault in the code, or an answer that isn't a Dict, is broken.
+const _CODE_FAULT = r"UndefVarError|MethodError|UndefKeywordError|FieldError|TypeError|StackOverflowError|ParseError|not found in current path"
+function _first_try(run, parameters)
+    args = Dict{String,Any}()
+    if parameters isa AbstractDict
+        props = get(parameters, "properties", Dict())
+        for name in get(parameters, "required", collect(keys(props)))
+            kind = uppercase(string(get(get(props, name, Dict()), "type", "STRING")))
+            args[name] = kind in ("INTEGER", "NUMBER") ? 1 : kind == "BOOLEAN" ? false :
+                kind == "ARRAY" ? Any[] : kind == "OBJECT" ? Dict{String,Any}() : "test"
+        end
+    end
+    result = try run(args) catch e; Dict("error" => sprint(showerror, e)) end
+    said = result isa AbstractDict ? string(get(result, "error", "")) :
+        "It returned a $(typeof(result)), and a tool has to return a Dict."
+    return (; args, result, said, broken = !(result isa AbstractDict) || occursin(_CODE_FAULT, said))
+end
+
 """
 Forge a new Julia tool into the live runtime.
 
@@ -973,6 +992,7 @@ function tool_forge_new_tool(args)
             "parameters"  => parameters,
         ))
 
+        note = ""
         if !isempty(root)
             tools_path    = _runtime_state_path("dynamic_tools.jl"; root=root)
             registry_path = _runtime_state_path("dynamic_tools_registry.json"; root=root)
@@ -1011,42 +1031,29 @@ function tool_forge_new_tool(args)
             write(registry_path, JSON.json(registry, 2))
 
             # 7. Run the tool live in the runtime with args from schema
-            # If it fails, return error so the agentic loop re-forges with a fix
-            live_args = Dict{String,Any}()
-            if parameters isa Dict
-                for req in get(parameters, "required", [])
-                    prop = get(get(parameters, "properties", Dict()), req, Dict())
-                    typ  = get(prop, "type", "STRING")
-                    live_args[req] = typ == "INTEGER" ? 0 : typ == "BOOLEAN" ? false : "test"
-                end
-            end
-            live_result = try
-                Base.invokelatest(getfield(@__MODULE__, _sym), live_args)
-            catch e
-                Dict("error" => string(e))
-            end
-            live_ok = live_result isa Dict && !haskey(live_result, "error")
+            # Broken code goes back as an error so the agentic loop re-forges with a fix.
+            tried = _first_try(a -> Base.invokelatest(getfield(@__MODULE__, _sym), a), parameters)
 
             # Log real result to test file
             mkpath(test_dir)
             entry = """
-# -- tool_$name | $(Dates.format(now(), "yyyy-mm-dd HH:MM:SS")) | $(live_ok ? "PASS" : "FAIL") --
-# args:   $(JSON.json(live_args))
-# result: $(JSON.json(live_result))
+# -- tool_$name | $(Dates.format(now(), "yyyy-mm-dd HH:MM:SS")) | $(tried.broken ? "FAIL" : "PASS") --
+# args:   $(JSON.json(tried.args))
+# result: $(JSON.json(tried.result))
 """
             open(test_file, "a") do f; write(f, entry); end
 
-            # If it failed, signal back so the loop re-forges
-            if !live_ok
-                live_err = get(live_result, "error", "unknown")
+            if tried.broken
                 return Dict(
-                    "error"        => "Tool '$name' forged but failed live test: $live_err",
+                    "error"        => "Tool '$name' forged but failed live test: $(tried.said)",
                     "forge_broken" => true,
                     "tool_name"    => name,
-                    "hint"         => "Fix the code and re-forge. Test args used: $(JSON.json(live_args))",
-                    "live_result"  => live_result,
+                    "hint"         => "Fix the code and re-forge. Test args used: $(JSON.json(tried.args))",
+                    "live_result"  => tried.result,
                 )
             end
+            isempty(tried.said) || (note = "On made-up input $(JSON.json(tried.args)) it said: $(first(tried.said, 300)). " *
+                "That can be right for made-up input. Call it on something real before you say it works.")
         end
 
         db = _state[:db]
@@ -1066,7 +1073,9 @@ function tool_forge_new_tool(args)
             try; hook(name, code, description); catch e; @warn "Forge hook failed" exception=(e, catch_backtrace()); end
         end
 
-        Dict("result" => "Tool '$name' is LIVE. Eval succeeded — registered in dispatch, logged to test file.")
+        live = Dict{String,Any}("result" => "Tool '$name' is LIVE. Eval succeeded — registered in dispatch, logged to test file.")
+        isempty(note) || (live["first_try"] = note)
+        live
     catch e
         bt = sprint(showerror, e, catch_backtrace())
         Dict("error" => "Forge failed: $(first(string(e), 400))", "stacktrace" => first(bt, 800))
