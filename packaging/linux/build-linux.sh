@@ -12,7 +12,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 DIST="$REPO/dist"; STAGE="$DIST/linux-stage/JL-Engine"; CACHE="$DIST/linux-downloads"
 step() { printf '[%(%H:%M:%S)T] %s\n' -1 "$*"; }
-get() { if [ ! -s "$CACHE/$2" ]; then curl -fL --retry 3 -o "$CACHE/$2.part" "$1"; mv -f "$CACHE/$2.part" "$CACHE/$2"; fi; }
+# Downloads are kept under their own names, so a new version is fetched instead of the old one being reused.
+get() { GOT="$CACHE/${1##*/}"; if [ ! -s "$GOT" ]; then curl -fL --retry 3 -o "$GOT.part" "$1"; mv -f "$GOT.part" "$GOT"; fi; }
 mkdir -p "$DIST" "$CACHE"
 
 step 'Engine files from the last commit'
@@ -27,15 +28,15 @@ mv "$STAGE/Project.toml.new" "$STAGE/Project.toml"
 cp "$REPO/packaging/windows/Manifest.toml" "$STAGE/Manifest.toml"
 
 step 'Julia'
-get "$JULIA_URL" julia.tar.gz
-mkdir -p "$STAGE/runtime"; tar -xzf "$CACHE/julia.tar.gz" -C "$STAGE/runtime" --strip-components=1
+get "$JULIA_URL"
+mkdir -p "$STAGE/runtime"; tar -xzf "$GOT" -C "$STAGE/runtime" --strip-components=1
 rm -rf "$STAGE/runtime/include" "$STAGE/runtime/share/doc" "$STAGE/runtime/share/man"
 # Keep testhelpers: Julia rebuilds REPL from FakePTYs.jl if a PC turns the shipped cache down.
 find "$STAGE/runtime/share/julia/test" -mindepth 1 -maxdepth 1 ! -name testhelpers -exec rm -rf {} +
 
 step 'Python and its packages'
-get "$PYTHON_URL" python.tar.gz
-mkdir -p "$STAGE/python"; tar -xzf "$CACHE/python.tar.gz" -C "$STAGE/python" --strip-components=1
+get "$PYTHON_URL"
+mkdir -p "$STAGE/python"; tar -xzf "$GOT" -C "$STAGE/python" --strip-components=1
 PY="$STAGE/python/bin/python3"
 [ -e "$STAGE/python/bin/python" ] || ln -s python3 "$STAGE/python/bin/python"
 "$PY" -I -m pip install --quiet --no-warn-script-location --disable-pip-version-check -r "$REPO/packaging/windows/python-packages.txt"

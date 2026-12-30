@@ -46,7 +46,12 @@ case "${1:-}" in
     engine_env 8081
     julia_run -e 'using JLEngine' </dev/null >"$LOG" 2>&1; exit $? ;;
   --stop)
-    [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; rm -f "$PIDFILE"; exit 0 ;;
+    # The file goes first: that is how the copy waiting on the engine knows this was on purpose.
+    [ -f "$PIDFILE" ] || exit 0
+    PID="$(cat "$PIDFILE")"; rm -f "$PIDFILE"; kill "$PID" 2>/dev/null
+    # Wait until it's really gone, so an update never swaps files under it. A frozen one gets no say.
+    for _ in $(seq 40); do kill -0 "$PID" 2>/dev/null || exit 0; sleep 0.25; done
+    kill -9 "$PID" 2>/dev/null; exit 0 ;;
 esac
 
 # Already running: just bring the window up.
@@ -64,6 +69,7 @@ while true; do
   until healthy "$PORT"; do kill -0 "$ENGINE" 2>/dev/null || break; sleep 0.5; done
   kill -0 "$ENGINE" 2>/dev/null && { [ -n "${JL_ENGINE_NO_WINDOW:-}" ] || open_window "$PORT"; echo "Ready: http://127.0.0.1:$PORT/"; }
   wait "$ENGINE"; CODE=$?
+  [ "$(cat "$PIDFILE" 2>/dev/null)" = "$ENGINE" ] || exit 0   # shut down on purpose
   rm -f "$PIDFILE"
   [ "$CODE" = "$RESTART_CODE" ] && continue
   [ "$CODE" = 0 ] || say "The engine stopped on its own. The reason is in $LOG"

@@ -1337,14 +1337,14 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
     <div id="terminal-wrap" class="view-pane">
       <div id="term-header" onclick="$('center').classList.remove('roomy')">
         <span id="term-telemetry-tab" class="term-tab active" onclick="switchTermTab('telemetry',this)">Activity</span>
-        <span id="term-terminal-tab" class="term-tab" onclick="switchTermTab('terminal',this)">PowerShell</span>
+        <span id="term-terminal-tab" class="term-tab" onclick="switchTermTab('terminal',this)">__SHELL_NAME__</span>
         <span id="term-output-tab" class="term-tab" onclick="switchTermTab('output',this)">Events</span>
         <span style="flex:1"></span>
         <span id="term-maximize-btn" style="cursor:pointer;color:var(--dim);margin-right:12px;font-size:12px;user-select:none;" onclick="toggleTerminalMaximize()" title="Maximize Terminal">⤢</span>
         <span style="cursor:pointer;color:var(--dim);" onclick="clearTerm()" title="Clear">✕</span>
       </div>
       <div id="term-telemetry"></div>
-      <div id="term-pty" aria-label="Interactive PowerShell terminal"></div>
+      <div id="term-pty" aria-label="Interactive __SHELL_NAME__ terminal"></div>
       <div id="terminal"></div>
       <div id="terminal-output">
         <div id="ev-bar"><button id="ev-main" class="on" onclick="evShow(false)">Highlights</button><button id="ev-all" onclick="evShow(true)">Everything</button><button id="ev-older" onclick="evOlder()">Load earlier</button></div>
@@ -3135,7 +3135,7 @@ function webulaSelectProject(name){
 function webulaBackToProject(){
   send({type:'builder_cmd',cmd:'project_select',name:webulaProjectName});
 }
-let webulaFiles=[];
+let webulaFiles=[],webulaTreeSeen=false;
 let webulaFileSizes=new Map(); // File path -> actual byte size
 let webulaMounted=new Map();
 let webulaMountName='';
@@ -3144,7 +3144,7 @@ let webulaGraphSignature='';
 let webulaCurrentGraph={nodes:[],links:[]};
 const webulaColors={folder:'#55d4ec',code:'#57ebc6',config:'#efae72',doc:'#aa8bfa',image:'#ed68c5',external:'#aa7dfb',file:'#93aed8'};
 function webulaReceiveTree(files,fileSizes={}){
-  webulaFiles=Array.isArray(files)?files.filter(x=>typeof x==='string'):[];
+  webulaFiles=Array.isArray(files)?files.filter(x=>typeof x==='string'):[];webulaTreeSeen=true;
   // A size of 0 is meaningful; missing and inaccessible sizes stay unknown.
   webulaFileSizes=new Map(Object.entries(fileSizes||{}).filter(([path,bytes])=>
     Number.isFinite(bytes)&&bytes>=0));
@@ -3483,6 +3483,7 @@ function webulaRender(force=false){
     countEl.title='All indexed file nodes are shown unless you explicitly reduce Graph Depth. Dependency filters can hide relationship types. Every hidden relationship appears in the parsed-vs-shown count.';
     countEl.style.color=graphFileCount===files.length&&shownDeps===allDependencyCount?'#91f1bd':'#e4cb77';
     $('webula-graph-empty').style.display=files.length?'none':'block';
+    if(webulaTreeSeen&&!files.length)$('webula-graph-empty').textContent='Nothing in this project yet. Ask an agent to make something and it shows up here.';
   }
   if(_currentCenterTab!=='webula')return;
   if(typeof ForceGraph3D!=='function'){
@@ -4125,7 +4126,7 @@ function _mindFire(id){
 
 /* ====== INTERACTIVE TERMINAL (C-04) ====== */
 
-/* Webula embedded real PowerShell session via Windows ConPTY. */
+/* Webula's embedded terminal: the real shell of whatever computer this is. */
 window._bottomPty=null;
 window._bottomPtyFit=null;
 window._bottomPtyStarted=false;
@@ -4156,7 +4157,7 @@ function webulaTerminalStart(){
   }
   if(window._bottomPtyFit)window._bottomPtyFit.fit();
   window._bottomPtyStarted=true;
-  window._bottomPty.writeln('\x1b[33mStarting Windows PowerShell ConPTY session…\x1b[0m');
+  window._bottomPty.writeln('\x1b[33mStarting __SHELL_NAME__…\x1b[0m');
   send({type:'terminal_open'});
 }
 function webulaTerminalStop(){

@@ -79,3 +79,22 @@ end
         empty!(BYTE.DYNAMIC_SCHEMA); append!(BYTE.DYNAMIC_SCHEMA, had)
     end
 end
+
+# SparkByte forged a good word counter on 2026-12-30. The engine tried it on a file called "test", the tool
+# rightly said there was no such file, and the engine told her the tool was broken.
+@testset "A new tool is judged on its code, not on made-up input" begin
+    takes(name, type; listed=true) = Dict{String,Any}("properties" => Dict{String,Any}(name => Dict("type" => type)),
+        (listed ? ("required" => [name],) : ())...)
+    path = takes("path", "STRING")
+    picky = BYTE._first_try(a -> isfile(a["path"]) ? Dict("ok" => true) : Dict("error" => "No file at $(a["path"])"), path)
+    @test !picky.broken
+    @test picky.said == "No file at test"
+    @test !BYTE._first_try(a -> Dict("text" => read(a["path"], String)), path).broken
+    @test !BYTE._first_try(a -> Dict("double" => 2 * a["n"]), takes("n", "number")).broken
+    @test BYTE._first_try(a -> Dict("saw" => a["path"]), takes("path", "string"; listed=false)).said == ""
+    @test BYTE._first_try(a -> Dict("ok" => true), path).said == ""
+
+    @test BYTE._first_try(a -> Dict("x" => nothing_by_that_name(a)), path).broken
+    @test BYTE._first_try(a -> try nothing_by_that_name(a) catch e; Dict("error" => string(e)) end, path).broken
+    @test BYTE._first_try(a -> "just text", path).broken
+end

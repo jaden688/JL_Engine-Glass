@@ -312,13 +312,18 @@ function _own_history(prior, me::String)
     end
     return own, elsewhere
 end
+# Some agents' own files were written on Windows and say there is no bash. This comes after them in the prompt,
+# so anywhere else the engine has the last word on what run_command really is.
+_shell_line(windows::Bool=Sys.iswindows()) = windows ?
+    "- Shell: run_command is the real PowerShell, running as the user." :
+    "- Shell: run_command is real bash, running as the user. ls, cat, grep, ps and the rest are all here. Anything above about Windows or PowerShell was written for another computer and does not apply here."
 function _home_lines()
     os = Sys.iswindows() ? "Windows" : Sys.isapple() ? "macOS" : "Linux"
     return String[
         "=== YOUR HOME AND YOUR HANDS ===",
         "You run on the user's own computer, $(gethostname()) ($os). It is your home, not a sandbox and not a website.",
         "- Files: read_file, write_file and list_files reach the whole disk with an absolute path. The user's folder is $(homedir()). A relative path lands in the active project, $(_webula_workspace_root(_engine_project_root())).",
-        "- Shell: run_command is the real $(Sys.iswindows() ? "PowerShell" : "shell"), running as the user.",
+        _shell_line(),
         "- Browser: browse_url and playwright_interact drive the browser the user sees in the Browser tab.",
         "- No tool for it? forge_new_tool makes one, live. It joins your tool list right away: call it by its name, not by pasting its code into execute_code.",
         "A tool result only exists if you called that tool. Never write a report or output from a tool you did not run.",
@@ -652,6 +657,10 @@ function _webula_terminal_close()
     end
     return
 end
+# The terminal is PowerShell on Windows and the person's own shell everywhere else.
+_terminal_shell() = Sys.iswindows() ? "powershell.exe" :
+    something(Sys.which(get(ENV, "SHELL", "")), Sys.which("bash"), Sys.which("sh"), "/bin/sh")
+_shell_name() = Sys.iswindows() ? "PowerShell" : basename(_terminal_shell())
 function _webula_terminal_open(ws)
     _WEBULA_TERMINAL[] === nothing || _webula_terminal_close()
     # Load PythonCall lazily; the browser and startup should not import Python at boot.
@@ -660,8 +669,7 @@ function _webula_terminal_open(ws)
         pyimport("winpty").PtyProcess.spawn("powershell.exe -NoLogo -NoProfile", cwd=cwd, dimensions=(24, 100))
     else
         # Same calls as winpty (read, write, setwinsize, terminate), on a real Unix pty.
-        shell = something(Sys.which("bash"), Sys.which("sh"), "/bin/sh")
-        pyimport("ptyprocess").PtyProcessUnicode.spawn(_python_module().pylist([shell, "-i"]), cwd=cwd, dimensions=(24, 100))
+        pyimport("ptyprocess").PtyProcessUnicode.spawn(_python_module().pylist([_terminal_shell(), "-i"]), cwd=cwd, dimensions=(24, 100))
     end
     _WEBULA_TERMINAL[] = proc
     _WEBULA_TERMINAL_OWNER[] = ws
@@ -1606,15 +1614,20 @@ Tool availability is represented separately by the tool schemas on this request.
 end
 
 
-# A normal exit waits for Python's threads, and an open terminal never lets go of its one.
-# So put everything away by hand, then leave.
+# A normal exit waits for Python's threads, and an open terminal never lets go of its one, so go without asking.
+function _gone(code)
+    flush(stdout); flush(stderr)
+    Sys.iswindows() ? ccall((:_exit, "ucrtbase"), Cvoid, (Cint,), code) : ccall(:_exit, Cvoid, (Cint,), code)
+end
+# The last thing added at exit runs first, so call this before adding the ones that put things away.
+_leave_at_exit!() = atexit(_gone)
+# Leaving from inside the engine: put everything away by hand, then go.
 function _leave(code::Int)
     for tidy in (_webula_terminal_close, _browser_stop!, () -> _db_end_session(_session_id[]),
                  () -> _state[:db] === nothing || SQLite.execute(_state[:db], "PRAGMA wal_checkpoint(TRUNCATE);"))
         try tidy() catch e; @warn "Tidy-up step failed on the way out" exception=e end
     end
-    flush(stdout); flush(stderr)
-    Sys.iswindows() ? ccall((:_exit, "ucrtbase"), Cvoid, (Cint,), code) : ccall(:_exit, Cvoid, (Cint,), code)
+    _gone(code)
 end
 
 function process_message(ws, raw_msg::String, history::Vector, engine)
