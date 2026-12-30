@@ -83,14 +83,18 @@ function _browser_stop!()
     _BROWSER[] = nothing
 end
 
-_browser_send(cmd::AbstractDict) = (println(_browser_start!(), JSON.json(cmd)); nothing)
+# Each command goes out in one write. println writes the text and the line end separately, so two commands
+# sent at the same moment came out glued on one line, and the browser could read neither.
+_browser_write(proc, cmd::AbstractDict) = (write(proc, JSON.json(cmd) * "\n"); nothing)
+
+_browser_send(cmd::AbstractDict) = _browser_write(_browser_start!(), cmd)
 
 function _browser_call(cmd::AbstractDict; timeout_s::Real=100)
     try
         proc = _browser_start!()
         id = (_BROWSER_NEXT[] += 1)
         box = _BROWSER_REPLIES[id] = Channel{Any}(1)
-        println(proc, JSON.json(merge(Dict{String,Any}(cmd), Dict{String,Any}("id"=>id))))
+        _browser_write(proc, merge(Dict{String,Any}(cmd), Dict{String,Any}("id"=>id)))
         if timedwait(() -> isready(box), timeout_s) === :timed_out
             delete!(_BROWSER_REPLIES, id)
             return Dict{String,Any}("error" => "The browser took longer than $(round(Int, timeout_s))s.")
