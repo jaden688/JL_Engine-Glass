@@ -32,3 +32,5 @@ include("test_control_api.jl")
 
 include("test_agent_registry.jl")
 include("test_memory_persistence.jl")
+include("test_agents_work.jl")
+include("test_events_and_forge.jl")

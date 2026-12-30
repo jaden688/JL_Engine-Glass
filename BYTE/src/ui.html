@@ -261,16 +261,6 @@ body{background:transparent;color:var(--green);font-family:'Consolas','Courier N
 .spark{background:rgba(120,0,100,0.18);backdrop-filter:blur(8px);border-left:3px solid var(--pink);color:#eee;}
 .tool{color:var(--yellow);font-style:italic;font-size:11px;text-align:center;margin:4px 0;}
 .tool_error{color:#ff6b6b;font-style:italic;font-size:11px;text-align:center;margin:4px 0;}
-/* Thinking bubble */
-.thinking-bubble{background:#0e1a1e;border-left:3px solid #00bcd4;border-radius:4px;margin:4px 0;font-size:11px;color:#80cbc4;overflow:hidden;}
-.thinking-bubble .think-header{display:flex;align-items:center;gap:6px;padding:5px 10px;cursor:pointer;user-select:none;}
-.thinking-bubble .think-header .think-icon{font-size:13px;animation:pulse 1.4s infinite;}
-.thinking-bubble .think-header .think-label{font-weight:bold;letter-spacing:0.04em;flex:1;}
-.thinking-bubble .think-header .think-toggle{color:var(--dim);font-size:10px;}
-.thinking-bubble .think-body{padding:0 10px 6px 10px;white-space:pre-wrap;word-break:break-word;color:#546e7a;font-size:10px;line-height:1.5;display:none;}
-.thinking-bubble.expanded .think-body{display:block;}
-.thinking-bubble.done .think-icon{animation:none;}
-.thinking-bubble.done .think-label{color:#4db6ac;}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}
 #chat-input-wrap{border-top:1px solid var(--glass-border);padding:6px 8px;display:flex;gap:6px;align-items:center;background:rgba(6,6,18,0.75);backdrop-filter:blur(12px);}
 #chat-input-wrap label{cursor:pointer;color:var(--dim);font-size:14px;transition:0.15s;}
@@ -373,11 +363,6 @@ body{background:transparent;color:var(--green);font-family:'Consolas','Courier N
 .ap-section-label{font-size:10px;letter-spacing:2px;color:var(--pink);text-transform:uppercase;margin-bottom:12px;}
 #bg-canvas{position:fixed;top:0;left:0;width:100%;height:100%;z-index:0;pointer-events:none;}
 /* --- TOOL ACTIVE INDICATOR --- */
-#tool-active-bar{display:none;align-items:center;gap:8px;padding:5px 12px;background:rgba(0,200,255,0.07);border-top:1px solid rgba(0,200,255,0.18);font-size:10px;letter-spacing:1px;color:var(--blue);flex-shrink:0;}
-#tool-active-bar.visible{display:flex;}
-#tool-active-bar .tool-spinner{width:10px;height:10px;border:2px solid rgba(0,200,255,0.3);border-top-color:var(--blue);border-radius:50%;animation:spin 0.7s linear infinite;flex-shrink:0;}
-#tool-active-bar .tool-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-#tool-active-bar .tool-timer{color:var(--dim);font-size:9px;flex-shrink:0;}
 /* --- HISTORY MODAL --- */
 #history-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:1000;display:none;align-items:center;justify-content:center;}
 #history-overlay.visible{display:flex;}
@@ -746,40 +731,24 @@ button,select,input,textarea{font-family:var(--sans)}
 /* talk */
 #chat{padding:20px 20px 28px;scroll-padding-bottom:20px}
 #chat>*{max-width:700px}
-.msg{font-size:16px;line-height:1.55;margin:0 0 16px;padding:0;border-radius:0}
-.msg>*+*{margin-top:.7em}
-.msg ul,.msg ol{padding-left:1.4em}
-.msg h1,.msg h2,.msg h3{font-size:1.12em;font-weight:600}
+.msg{font-size:15px;line-height:1.5;margin:0 0 14px;padding:0;border-radius:0}
+.msg>*+*{margin-top:.55em}
+.msg ul,.msg ol{padding-left:1.3em}.msg li+li{margin-top:.15em}
+.msg h1,.msg h2,.msg h3,.msg h4{font-size:1.06em;font-weight:650}.msg>*+:is(h1,h2,h3,h4){margin-top:.95em}
+.msg hr{border:0;border-top:1px solid var(--line)}
+.msg blockquote{padding-left:11px;border-left:2px solid var(--steel-3);color:var(--muted)}
+.tail{white-space:pre-wrap}.tail:empty{display:none}
 .msg a{color:var(--agent)}
 .spark{background:none;border:0;color:var(--ink);backdrop-filter:none}
 .spark[data-agent]::before{content:attr(data-agent);display:block;font-weight:600;font-size:14px;color:var(--agent);margin-bottom:3px}
-.user{background:var(--steel-2);border:0;border-radius:12px 12px 3px 12px;padding:9px 14px;width:fit-content;max-width:min(62ch,85%)!important;margin:10px 0 20px auto;color:var(--ink);backdrop-filter:none}
+.user{background:var(--steel-2);border:0;border-radius:12px 12px 3px 12px;padding:9px 14px;width:fit-content;max-width:min(62ch,85%)!important;margin:4px 0 12px auto;color:var(--ink);backdrop-filter:none}
 .msg code{font:.9em var(--mono);background:var(--steel-2);color:var(--ink);padding:1px 5px;border-radius:4px}
-.msg pre,.run pre{font:13px/1.55 var(--mono);background:#14171c;border:1px solid var(--line);border-radius:6px;padding:12px 14px;overflow:auto;color:#dfe5ec}
+.msg pre,.run pre{font:12.5px/1.5 var(--mono);padding:9px 12px;overflow:auto;color:#dfe5ec}
 .msg pre code{all:unset;font:inherit;white-space:pre}
 .msg table{border-collapse:collapse;font-size:15px}.msg th,.msg td{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid var(--line)}.msg th{color:var(--muted);font-weight:500}
 .tool,.tool_error{font-style:normal;font-size:14px;text-align:left;color:var(--muted);margin:0 0 12px}
 .tool_error{color:var(--bad)}
 .img-preview{max-width:260px;border-color:var(--line)}
-.thinking-bubble,.thinking-bubble.done{background:none;border:0;border-left:2px solid var(--steel-3);border-radius:0;margin:0 0 14px;font-size:14px;color:var(--muted)}
-.thinking-bubble:not(.done){border-color:var(--agent)}
-.thinking-bubble .think-header{padding:0 12px;gap:10px;font-size:13px}
-.thinking-bubble .think-header .think-label,.thinking-bubble.done .think-label{color:var(--muted);letter-spacing:0;font-weight:600;flex:none}
-.thinking-bubble .think-header .think-toggle{font-size:13px;text-decoration:underline;text-underline-offset:3px}
-.thinking-bubble .think-body{font-size:14px;line-height:1.5;color:var(--muted);padding:3px 12px 0;max-height:210px;overflow:auto}
-.run{margin:0 0 12px;border:1px solid var(--line);border-radius:6px;background:var(--steel-1)}
-.run summary{display:flex;align-items:baseline;gap:12px;padding:8px 12px;cursor:pointer;list-style:none;font-size:14px}
-.run summary::-webkit-details-marker{display:none}
-.run-name{font-weight:600;flex:none}
-.run-hint{font:12.5px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-.run-state{color:var(--agent);flex:none;font-variant-numeric:tabular-nums}
-.run.good .run-state{color:var(--good)}.run.bad .run-state{color:var(--bad)}
-.run pre{border:0;border-top:1px solid var(--line);border-radius:0;max-height:340px;white-space:pre-wrap;overflow-wrap:anywhere}
-.run pre:empty{display:none}
-.run.bad .run-out{color:var(--bad)}.run.good .run-out{color:var(--good)}
-#tool-active-bar{background:var(--steel-1);border-color:var(--line);font-size:14px;letter-spacing:0;color:var(--ink);padding:7px 20px}
-#tool-active-bar .tool-spinner{border-color:var(--steel-3);border-top-color:var(--agent)}
-#tool-active-bar .tool-timer{font-size:13px}
 #chat-input-wrap{align-items:flex-end;gap:8px;padding:12px 16px 14px;background:var(--steel-1);border-color:var(--line);backdrop-filter:none}
 #chat-input{resize:none;min-height:42px;max-height:220px;font:16px/1.45 var(--sans);padding:9px 12px;color:var(--ink);background:var(--steel-0);border:1px solid var(--line);border-radius:8px}
 #chat-input:focus{border-color:var(--agent);outline:none}
@@ -879,6 +848,23 @@ button,select,input,textarea{font-family:var(--sans)}
 html{background:#07080f}
 body{background:transparent;padding:12px;gap:12px}
 #wave-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-2;pointer-events:none}
+/* a reply that acted the work out: still readable, clearly not real */
+.msg.faked{opacity:.38}
+/* events */
+#ev-bar{display:flex;gap:6px;position:sticky;top:-10px;z-index:2;margin:-10px -14px 6px;padding:8px 14px;background:rgba(15,14,27,.97)}
+#ev-bar button{background:var(--steel-1);border:1px solid var(--line);color:var(--muted);border-radius:10px;padding:4px 12px;font:500 13px var(--sans);cursor:pointer}
+#ev-bar button.on{background:var(--steel-3);color:var(--ink)}#ev-older{margin-left:auto}
+.ev{font:14px/1.5 var(--sans);color:var(--ink);white-space:normal}.ev.quiet{display:none;color:var(--muted)}#ev-list.all .ev.quiet{display:block}
+.ev>summary{display:flex;gap:12px;padding:3px 8px;border-radius:8px;cursor:pointer;list-style:none}.ev>summary:hover{background:var(--steel-2)}
+.ev time{flex:none;width:92px;color:var(--muted);font-variant-numeric:tabular-nums}.ev.bad>summary span{color:var(--bad)}
+.ev-body{margin:4px 8px 10px 112px}.ev-body summary{color:var(--muted);cursor:pointer;padding:2px 0}
+.ev-body pre{margin:2px 0 8px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,.28);font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+/* calm backgrounds: the agent's colour with nothing sweeping behind the text */
+body[data-bg=glow]::before,body[data-bg=drift]::before{content:'';position:fixed;inset:-15%;z-index:-2;pointer-events:none;background:
+ radial-gradient(48% 52% at 26% 74%,color-mix(in srgb,var(--agent) calc(30%*var(--bg-strength,1)),transparent),transparent 74%),
+ radial-gradient(52% 56% at 78% 24%,color-mix(in srgb,color-mix(in srgb,var(--agent) 40%,#5b6bd6) calc(26%*var(--bg-strength,1)),transparent),transparent 76%),#0b0d17}
+body[data-bg=drift]::before{animation:bg-drift 80s ease-in-out infinite alternate}
+@keyframes bg-drift{from{transform:translate3d(-3%,-2%,0)}to{transform:translate3d(3%,2.5%,0)}}
 body.no-waves{background:radial-gradient(90% 80% at 15% 100%,color-mix(in srgb,var(--agent) 34%,transparent),transparent 70%),#0a0c15}
 select option,select optgroup,#topbar select option,#topbar optgroup,#agent-select option{background:var(--solid)!important;color:var(--ink)}
 
@@ -907,51 +893,64 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
 #main>.webula-sidebar,#webula-source-header{background:none}
 
 /* mood, with their voice running through it */
-#mood{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end;height:154px;padding:18px 22px 16px!important;background:none;border:0;overflow:hidden}
+#mood{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;align-items:center;padding:9px 20px 10px!important;background:none;border:0;overflow:hidden}
+#mood-words{display:contents}
 #mood::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,color-mix(in srgb,var(--agent) 26%,transparent),transparent)}
 #mood::after{content:'';position:absolute;left:22px;right:22px;bottom:0;height:1px;background:linear-gradient(90deg,var(--agent),transparent)}
 #voice{position:absolute;inset:0;width:100%;height:100%;z-index:-1;-webkit-mask:linear-gradient(90deg,transparent,#000 18% 82%,transparent);mask:linear-gradient(90deg,transparent,#000 18% 82%,transparent);opacity:.85}
-#agent-select{font:700 clamp(38px,3.7vw,56px)/1.15 var(--display);letter-spacing:-.025em;color:#fff;background-position:right 18px top 56%,right 11px top 56%;border-radius:14px}
+#agent-select{grid-column:1/-1;justify-self:start;max-width:calc(100% - 30px);margin:0 0 0 -6px;font:700 clamp(28px,2.7vw,38px)/1.2 var(--display);letter-spacing:-.025em;color:#fff;background-position:right 18px top 56%,right 11px top 56%;border-radius:14px}
 #agent-select.swap{animation:swap .9s var(--glide)}
 @keyframes swap{from{opacity:0;filter:blur(16px);transform:translateY(16px) scale(.94);letter-spacing:.12em}}
-#mood-feel{font-size:17px;font-weight:500;margin-top:0;color:#fff;text-shadow:0 1px 12px rgba(0,0,0,.55)}
+#mood-feel{font-size:14.5px;font-weight:500;margin-top:0;color:#fff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-shadow:0 1px 12px rgba(0,0,0,.55)}
 #mood-feel.swap{animation:rise .7s var(--glide)}
 @keyframes rise{from{opacity:0;filter:blur(8px);transform:translateY(8px)}}
-#mood-facts{display:flex;gap:8px;min-width:0}
-#mood-facts div{display:block;text-align:center;padding:7px 13px 8px;border-radius:14px;background:rgba(8,10,18,.42);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
-#mood-facts dt{font-size:12.5px;color:var(--muted)}#mood-facts dd{font:600 17px/1.15 var(--display);color:#fff}
+#mood-facts{display:flex;gap:6px;min-width:0}
+#mood-facts div{display:flex;align-items:baseline;gap:5px;padding:2px 10px 3px;border-radius:10px;background:rgba(8,10,18,.42);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+#mood-facts dt{font-size:12.5px;color:var(--muted)}#mood-facts dd{font:600 13.5px/1.3 var(--display);color:#fff}
 #chat-header{right:14px;top:12px;z-index:61}
 
 /* talk */
-#chat{padding:20px 22px 14px;mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent);-webkit-mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent)}
+#chat{padding:16px 20px 12px;mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent);-webkit-mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent)}
 #chat>*{animation:arrive .65s var(--glide)}
 @keyframes arrive{from{opacity:0;transform:translateY(22px) scale(.985);filter:blur(7px)}}
 #chat>.user{animation:fly .75s var(--spring)}
 @keyframes fly{from{opacity:0;transform:translate(40px,46px) scale(.8)}}
-#chat>.quiet{animation:none}
 .w{animation:word .5s var(--glide)}
 @keyframes word{from{opacity:0;filter:blur(7px)}}
-.msg{line-height:1.58}
-.spark[data-agent]::before{font:700 15px var(--display);letter-spacing:-.01em}
-.user{color:#0d0f18;background:linear-gradient(140deg,color-mix(in srgb,var(--agent) 72%,white),var(--agent));border-radius:20px 20px 5px 20px;padding:10px 16px;font-weight:500;box-shadow:0 8px 26px color-mix(in srgb,var(--agent) 30%,transparent)}
+.spark[data-agent]::before{font:700 14px var(--display);letter-spacing:-.01em;margin-bottom:1px}
+.user{color:#0d0f18;background:linear-gradient(140deg,color-mix(in srgb,var(--agent) 72%,white),var(--agent));border-radius:18px 18px 5px 18px;padding:8px 14px;font-weight:500;box-shadow:0 8px 26px color-mix(in srgb,var(--agent) 30%,transparent)}
 .user code{background:rgba(0,0,0,.14);color:inherit}.user a{color:inherit}
 .msg code{background:rgba(255,255,255,.12)}
-.msg pre,.run pre{background:rgba(3,5,12,.52);border-color:rgba(255,255,255,.1);border-radius:14px}
-.run{background:rgba(8,10,18,.34);border-color:rgba(255,255,255,.12);border-radius:14px;overflow:hidden;position:relative}
-.run summary{padding:10px 14px}.run pre{border-radius:0;border:0;border-top:1px solid rgba(255,255,255,.1)}
-.run:not(.good):not(.bad) summary::after{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--agent) 38%,transparent) 50%,transparent 70%);background-size:220% 100%;animation:shimmer 1.3s linear infinite;pointer-events:none}
-@keyframes shimmer{from{background-position:160% 0}to{background-position:-60% 0}}
-.run.good summary{animation:landed .9s var(--glide)}
-@keyframes landed{from{background:color-mix(in srgb,var(--good) 40%,transparent)}}
-.run[open] pre{animation:rise .45s var(--glide)}
-.thinking-bubble,.thinking-bubble.done{border-left:0;padding-left:16px;position:relative}
-.thinking-bubble::before{content:'';position:absolute;left:0;top:3px;bottom:3px;width:3px;border-radius:3px;background:rgba(255,255,255,.2)}
-.thinking-bubble:not(.done)::before{background:linear-gradient(var(--agent),transparent,var(--agent));background-size:100% 200%;animation:flow 1.4s linear infinite}
-@keyframes flow{to{background-position:0 -200%}}
-.thinking-bubble .think-header,.thinking-bubble .think-body{padding-left:0}
+.msg pre,.run pre{background:rgba(3,5,12,.52);border:1px solid rgba(255,255,255,.1);border-radius:12px}
+
+/* the work: every step on the way to an answer, folded into one line */
+.work{margin:0 0 12px;font-size:14px;line-height:1.45;color:var(--muted)}
+.work summary{display:flex;align-items:baseline;gap:9px;min-width:0;padding:2px 0;cursor:pointer;list-style:none;border-radius:6px}
+.work summary::-webkit-details-marker{display:none}.work summary:hover{color:var(--ink)}
+.work>summary{align-items:center}
+.work>summary::before{content:'';flex:none;box-sizing:border-box;width:8px;height:8px;margin:0 2px;border:solid currentColor;border-width:0 1.7px 1.7px 0;transform:rotate(-45deg);transition:transform .3s var(--glide)}
+.work[open]>summary::before{transform:translateY(-2px) rotate(45deg)}
+.work.live>summary::before{width:12px;height:12px;margin:0;border:2px solid var(--steel-3);border-top-color:var(--agent);border-radius:50%;transform:none;animation:turn .9s linear infinite}
+@keyframes turn{to{transform:rotate(360deg)}}
+.work-now{flex:none;color:var(--ink);font-weight:600}
+.work-more,.peek,.run-hint{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.work-bad{flex:none;color:var(--bad)}.work-bad:empty{display:none}
+.work-log{margin:3px 0 0 5px;padding-left:13px;border-left:2px solid rgba(255,255,255,.14)}
+.work.live .work-log{max-height:164px;overflow:auto}.work.live .work-log:has(details[open]){max-height:46vh}
+.work.live .work-log.over{mask:linear-gradient(transparent,#000 22px);-webkit-mask:linear-gradient(transparent,#000 22px)}
+.work-log>*{animation:rise .45s var(--glide)}
+.work .msg{margin:5px 0 3px;font-size:14px;line-height:1.45}.work .msg pre{font-size:12px}
+.work .say{color:var(--ink)}
+.thought b{flex:none;font-weight:500}.thought.live b{color:var(--agent)}.thought .peek{opacity:.72}.thought[open] .peek{visibility:hidden}
+.thought .msg{margin:0 0 6px;color:var(--muted)}
+.note{padding:2px 0;color:var(--warn)}
+.run-name{flex:none;font-weight:600;color:var(--ink)}
+.run-hint{font:12.5px var(--mono)}
+.run-state{flex:none;color:var(--agent);font-variant-numeric:tabular-nums}.run.good .run-state{color:var(--good)}.run.bad .run-state{color:var(--bad)}
+.run pre{margin:3px 0 6px;max-height:300px;white-space:pre-wrap;overflow-wrap:anywhere}.run pre:empty{display:none}
+.run.good .run-out{color:var(--good)}.run.bad .run-out{color:var(--bad)}
 
 /* the dock floats */
-#tool-active-bar{background:none;border:0;padding:4px 24px}
 #chat-input-wrap{margin:4px 14px 14px;padding:7px;border:0;border-radius:20px;background:rgba(6,8,16,.46);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 10px 30px rgba(0,0,0,.25);transition:box-shadow .4s}
 #chat-input-wrap:focus-within{box-shadow:inset 0 0 0 1.5px var(--agent),0 0 38px color-mix(in srgb,var(--agent) 34%,transparent)}
 #chat-input,#chat-input:focus{background:none;border:0;padding:9px 6px}
@@ -1025,7 +1024,7 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
 
 @media(max-width:1180px){#mood{grid-template-columns:minmax(0,1fr) auto}#mood-facts{display:flex}#mood-facts div:nth-child(3){display:none}}
 @media(max-width:767px){
- body{padding:8px;gap:8px}#mood{height:128px;padding:14px 16px 12px!important}#agent-select{font-size:36px}#mood-facts div{padding:5px 10px 6px}#mood-facts dd{font-size:15px}
+ body{padding:8px;gap:8px}#mood{padding:8px 16px 9px!important}#agent-select{font-size:28px}
  #chat{padding:16px 16px 10px}#chat-input-wrap{margin:4px 10px 10px}.glass{border-radius:20px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -1168,15 +1167,15 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
         </div>
         <div id="forge-editor-wrap">
           <div id="forge-editor-label">
-            Edit &amp; push back
+            The code
             <span class="fe-badge">editable</span>
           </div>
-          <textarea id="forge-editor" spellcheck="false" placeholder="Code will appear here as it streams. Edit then push back to the engine."></textarea>
+          <textarea id="forge-editor" spellcheck="false" oninput="forgeEdited()" placeholder="When an agent makes a tool, its code shows up here."></textarea>
         </div>
       </div>
       <div id="forge-push-bar">
-        <button id="forge-push-btn" onclick="forgePush()">⚡ Push to Engine</button>
-        <span id="forge-push-status">Complete the stream before pushing.</span>
+        <button id="forge-push-btn" onclick="forgePush()" hidden>Save my edits</button>
+        <span id="forge-push-status">Agents make their own tools. Nothing here needs you.</span>
         <button id="forge-clear-btn" onclick="forgeClear()">Clear</button>
       </div>
     </div>
@@ -1339,7 +1338,7 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
       <div id="term-header" onclick="$('center').classList.remove('roomy')">
         <span id="term-telemetry-tab" class="term-tab active" onclick="switchTermTab('telemetry',this)">Activity</span>
         <span id="term-terminal-tab" class="term-tab" onclick="switchTermTab('terminal',this)">PowerShell</span>
-        <span id="term-output-tab" class="term-tab" onclick="switchTermTab('output',this)">Raw events</span>
+        <span id="term-output-tab" class="term-tab" onclick="switchTermTab('output',this)">Events</span>
         <span style="flex:1"></span>
         <span id="term-maximize-btn" style="cursor:pointer;color:var(--dim);margin-right:12px;font-size:12px;user-select:none;" onclick="toggleTerminalMaximize()" title="Maximize Terminal">⤢</span>
         <span style="cursor:pointer;color:var(--dim);" onclick="clearTerm()" title="Clear">✕</span>
@@ -1347,7 +1346,10 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
       <div id="term-telemetry"></div>
       <div id="term-pty" aria-label="Interactive PowerShell terminal"></div>
       <div id="terminal"></div>
-      <div id="terminal-output"></div>
+      <div id="terminal-output">
+        <div id="ev-bar"><button id="ev-main" class="on" onclick="evShow(false)">Highlights</button><button id="ev-all" onclick="evShow(true)">Everything</button><button id="ev-older" onclick="evOlder()">Load earlier</button></div>
+        <div id="ev-list"></div>
+      </div>
       <div id="term-input-wrap">
         <span id="term-prompt">engine ▸</span>
         <input type="text" id="term-input" placeholder="Type a command..." autocomplete="off">
@@ -1370,11 +1372,6 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
     </section>
     <div id="chat-body">
       <div id="chat"></div>
-      <div id="tool-active-bar">
-        <div class="tool-spinner"></div>
-        <span class="tool-name" id="tool-active-name">Running...</span>
-        <span class="tool-timer" id="tool-active-timer">0s</span>
-      </div>
       <div id="chat-input-wrap">
         <label for="file-input" id="attach-icon" title="Attach an image or an agent card">＋</label>
         <input type="file" id="file-input" accept="image/*,.json,.png">
@@ -2023,12 +2020,19 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
       <div class="ap-row">
         <label>Style</label>
         <select id="ap-style" onchange="applyAppearance()">
-          <option value="waves">Waves</option>
-          <option value="orbs">Orbs</option>
-          <option value="nebula">Nebula</option>
-          <option value="particles">Particles</option>
-          <option value="pulse">Waves with pulse</option>
-          <option value="off">Off</option>
+          <optgroup label="Calm">
+            <option value="glow">Soft glow (still)</option>
+            <option value="stillwaves">Still waves</option>
+            <option value="drift">Slow drift</option>
+            <option value="off">Plain dark</option>
+          </optgroup>
+          <optgroup label="Lively">
+            <option value="waves">Waves</option>
+            <option value="pulse">Waves with pulse</option>
+            <option value="orbs">Orbs</option>
+            <option value="nebula">Nebula</option>
+            <option value="particles">Particles</option>
+          </optgroup>
         </select>
       </div>
 
@@ -2208,7 +2212,7 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
 /* ====== STATE ====== */
 const tabs=[];  // {path, content, dirty, model(null)}
 let activeTab=-1, currentImgB64=null, currentImgMime=null, ctxTarget=null;
-const termHistory=[], termOutputBuf=[];
+const termHistory=[];
 let termHistIdx=-1, termMode='telemetry';
 let collapsedDirs=new Set();
 let ws;
@@ -2333,7 +2337,7 @@ function _setGenerating(v){
 function abortGeneration(){
   send({type:'stop_generation'});_speechStop(true);
   _setGenerating(false);
-  _toolActiveClear();
+  _workDone(true);
 }
 function connect(){
   ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
@@ -2341,11 +2345,11 @@ function connect(){
     // Never push a stale localStorage selection over the server on reconnect.
     send({type:'backend_get'});
   };
-  ws.onclose=()=>{sbStatus.textContent='● Disconnected';sbStatus.style.color='#f44';_setGenerating(false);setTimeout(connect,1500);};
+  ws.onclose=()=>{sbStatus.textContent='● Disconnected';sbStatus.style.color='#f44';_setGenerating(false);_workDone(true);setTimeout(connect,1500);};
   ws.onmessage=e=>{
     const d=JSON.parse(e.data);
     if(d.type==='browser_frame'){_bwFrame(d);return;}
-    tracePrint(d);_live(d);
+    _live(d);
     if(d.type==='backend_state'){
       syncBackendState(d);
     }
@@ -2362,57 +2366,26 @@ function connect(){
       termPrint('⚠️ Confirmation required: ' + (d.text || ''), 'warn');
       _displayApprovalModal(d.id, d.text, d.tool_name || d.name || 'Action Confirmation');
     }
-    else if(d.type==='spark_delta'){
-      _setGenerating(true);
-      let live=window._liveId&&document.getElementById(window._liveId);
-      if(!live){
-        window._liveId='live-'+Date.now()+'-'+Math.random().toString(36).slice(2);
-        appendChat('<div class="msg spark" id="'+window._liveId+'"'+_voice()+' style="white-space:pre-wrap"></div>');
-        live=document.getElementById(window._liveId);
-      }
-      if(live){
-        const w=document.createElement('span');w.className='w';w.textContent=d.text;live.append(w);
-        const box=live.parentElement;
-        if(box&&box.scrollHeight-box.scrollTop-box.clientHeight<120) box.scrollTop=box.scrollHeight;
-      }
-    }
-    else if(d.type==='spark_delta_end'){
-      // text before a tool call stays on screen; a final 'spark' replaces it
-      window._lastLiveId=window._liveId; window._liveId=null;
-      _thinkClose(false);
-    }
+    else if(d.type==='spark_delta'){_setGenerating(true);_sayMore(d.text);}
+    else if(d.type==='spark_delta_end'){_sayEnd();}
     else if(d.type==='spark'){
       _setGenerating(false);
-      _toolActiveClear();
-      const done=window._lastLiveId&&document.getElementById(window._lastLiveId);
-      const named=done&&done.dataset.agent;
-      const swapped=done&&d.text.startsWith(done.textContent);
-      if(swapped){done.remove();if(named)window._lastVoice=null;}
-      window._lastLiveId=null;
-      appendChat('<div class="msg spark'+(swapped?' quiet':'')+'"'+_voice()+'>'+marked.parse(d.text)+'</div>');
+      _answer(d.text);
       termPrint('✓ Spark turn complete. Response added to chat.', 'success');
     }
     else if(d.type==='tool'){
-      // tool_call already drew a row for a running tool; only notices are left
-      if(!String(d.text).startsWith('🔧')) appendChat('<div class="tool">'+d.text+'</div>');
-    }
-    else if(d.type==='tool_start'){
-      _toolActiveStart(d.name);
-    }
-    else if(d.type==='tool_done'){
-      _toolActiveDone(d.name,d.preview,d.elapsed_ms);
+      // a running tool draws its own row; only notices are left
+      if(!String(d.text).startsWith('🔧')) _notice(String(d.text),d.faked);
     }
     else if(d.type==='tool_error'){
       if(!/^⚠️ \*\*.+?\*\* failed/.test(d.text)) appendChat('<div class="tool_error">'+d.text+'</div>');
-      _toolActiveClear();
     }
+    else if(d.type==='work_status'){_work(d.text);}
     else if(d.type==='thinking'){
       _setGenerating(true);
-      _thinkAppend(d.delta ? (d.text||'') : '');
+      if(d.delta)_think(d.text||''); else{_wkFrom=Date.now();_work('Thinking');}
     }
-    else if(d.type==='thinking_done'){
-      _thinkClose(true);
-    }
+    else if(d.type==='thinking_done'){_thoughtDone();}
     else if(d.type==='webula_project_state'){webulaProjectState(d);}
     else if(d.type==='builder_tree'){webulaReceiveTree(d.files,d.file_sizes);if(webulaSource==='engine')renderTree(d.files);}
     else if(d.type==='builder_dependencies'){webulaReceiveDependencies(d);}
@@ -2503,12 +2476,10 @@ function connect(){
     else if(d.type==='browser_closed'){$('bc-screen').classList.remove('on');$('bc-tabs').replaceChildren();Bw.open=false;$('bc-hint').hidden=false;$('bc-hint').textContent='The browser closed. Type an address to open it again.';}
     else if(d.type==='agent_thought'){}
     else if(d.type==='tool_call'){
-      _toolActiveStart(d.tool || d.name || 'tool');
       _runStart(d);
       termPrint('🔧 ' + (d.tool || d.name || '') + '\n' + _toolDump(d.arguments || d.args), 'cog-tool-start');
     }
     else if(d.type==='tool_result'){
-      _toolActiveClear();
       _runDone(d);
       termPrint((d.status==='error'?'❌ ':'✅ ') + (d.tool || d.name || '') + ' (' + (d.elapsed_ms || 0) + 'ms)\n' + _toolDump(d.result).slice(0,3000), d.status==='error'?'cog-tool-error':'cog-tool-done');
     }
@@ -2560,34 +2531,132 @@ function _voice(){
   window._lastVoice=who;
   return style+' data-agent="'+escHtml(who).replace(/"/g,'&quot;')+'"';
 }
-/* ====== THOUGHTS: one bubble per round, and it stays ====== */
-function _thinkAppend(text){
-  let el=window._lastThinkId&&document.getElementById(window._lastThinkId);
-  if(!el){
-    const id='think-'+Date.now()+'-'+Math.random().toString(36).slice(2);
-    appendChat(`<div class="thinking-bubble expanded" id="${id}">
-      <div class="think-header" onclick="toggleThink('${id}')">
-        <span class="think-label">Thinking</span>
-        <span class="think-toggle">Hide</span>
-      </div>
-      <div class="think-body" style="white-space:pre-wrap"></div>
-    </div>`);
-    window._lastThinkId=id;
-    el=document.getElementById(id);
-  }
-  if(!el||!text) return;
-  el.querySelector('.think-body').textContent+=text;
-  const box=el.parentElement;
-  if(box&&box.scrollHeight-box.scrollTop-box.clientHeight<120) box.scrollTop=box.scrollHeight;
+/* ====== TALK: words fade in as they arrive, and each finished paragraph is set properly at once ====== */
+// Tags an agent types are words to read, not page code to run.
+if(window.marked)marked.use({renderer:{html:t=>escHtml(typeof t==='string'?t:t.text)}});
+// A tool call typed out in the model's own code never ran, and nobody wants to read it.
+const _TYPED_CALL=/<\s*(?:[|｜]\s*(?:DSML|tool[_▁]calls?)|tool_calls?>|function_calls>|invoke name=|function=)/i;
+const _inCode=t=>t.split('```').length%2===0;
+function _words(raw){
+  const at=raw.search(_TYPED_CALL),before=raw.slice(0,Math.max(at,0));
+  return at<0||_inCode(before)||before.endsWith('`')?raw:before.trimEnd();
 }
-function _thinkClose(turnOver){
-  const el=window._lastThinkId&&document.getElementById(window._lastThinkId);
-  if(!el) return;
-  const n=el.querySelector('.think-body').textContent.length;
-  if(!n){ if(turnOver){el.remove();window._lastThinkId=null;} return; }
-  el.classList.add('done');
-  el.querySelector('.think-label').textContent='Thought';
-  window._lastThinkId=null;
+const _md=raw=>marked.parse(_words(raw));
+let _say=null;          // what is being written now, until it turns out to be the answer or a step on the way
+function _sayMore(text){
+  if(_say&&_say._shut)_tuck();
+  if(!_say){
+    if(_wk&&!_wk.querySelector('.work-log').firstChild){_wk.remove();_wk=null;}   // nothing to fold yet: the words take its place
+    else if(_wk)_work('Writing');
+    appendChat('<div class="msg spark"'+_voice()+'></div>');
+    _say=chat.lastElementChild;_say._raw='';_say._set=0;
+  }
+  _thoughtDone();
+  const el=_say;el._raw+=text;
+  const words=_words(el._raw),typed=words.length<el._raw.length;
+  const blank=words.lastIndexOf('\n\n')+2;
+  const set=typed||_inCode(words)?words.length:Math.max(el._set,blank>1&&!_inCode(words.slice(0,blank))?blank:0);
+  if(set!==el._set||!el.firstChild){
+    el._set=set;el.innerHTML=_md(words.slice(0,set))+'<p class="tail"></p>';text=words.slice(set);
+  }else if(typed)text='';
+  text=text.replace(/\*\*|`/g,'');
+  if(text){const w=document.createElement('span');w.className='w';w.textContent=text;el.lastElementChild.append(w);}
+  _chatFollow();
+}
+function _sayEnd(){
+  if(!_say)return;
+  _say._shut=true;
+  if(_words(_say._raw).trim()){_say.innerHTML=_md(_say._raw);return;}
+  if(_say.dataset.agent)window._lastVoice=null;
+  _say.remove();_say=null;
+}
+// More work followed, so it was a step, not the answer. A real chunk of writing still stays in the chat.
+function _tuck(){
+  const el=_say;_say=null;
+  if(!el)return;
+  if(!el.classList.contains('faked')&&_words(el._raw).length>600){_workDone();return;}
+  if(el.dataset.agent){delete el.dataset.agent;window._lastVoice=null;}
+  el.classList.replace('spark','say');
+  _workAdd(el);
+}
+function _answer(text){
+  const start=t=>_words(t).trim().slice(0,120);
+  if(_say&&start(_say._raw)===start(text)){_say.innerHTML=_md(text);_say=null;_workDone(false,text);}
+  else{_tuck();_workDone(false,text);appendChat('<div class="msg spark"'+_voice()+'>'+_md(text)+'</div>');}
+  _chatFollow();
+}
+function _notice(text,sentBack){
+  // news for the user stays in plain sight; an agent being sent back to work is a step like any other
+  if(sentBack===undefined){appendChat('<div class="tool">'+marked.parseInline(text)+'</div>');return;}
+  if(sentBack&&_say)_say.classList.add('faked');
+  _tuck();
+  const el=document.createElement('div');el.className='note';el.innerHTML=marked.parseInline(text);
+  _workAdd(el);
+}
+
+/* ====== THE WORK: what an agent does on the way to an answer, folded into one line ====== */
+let _wk=null,_wkFrom=0,_wkTick=0;
+const _took=ms=>{const s=Math.max(1,Math.round(ms/1000));return s<60?s+'s':Math.floor(s/60)+'m '+s%60+'s';};
+function _work(now){
+  if(!_wk||!_wk.isConnected){
+    const last=chat.lastElementChild;
+    if(last&&last.classList.contains('work'))_wk=last;      // nothing was said in between, so it is the same stretch of work
+    else{
+      appendChat('<details><summary><span class="work-now"></span><span class="work-more"></span><span class="work-bad"></span></summary><div class="work-log"></div></details>');
+      _wk=chat.lastElementChild;_wk._from=_wkFrom||Date.now();
+    }
+    _wk.className='work live';_wk.open=true;_wk.querySelector('.work-more').textContent=_wk.querySelector('.work-bad').textContent='';
+    clearInterval(_wkTick);
+    _wkTick=setInterval(()=>{if(_wk)_wk.querySelector('.work-more').textContent=_took(Date.now()-_wk._from);},1000);
+  }
+  if(now)_wk.querySelector('.work-now').textContent=now;
+  return _wk;
+}
+function _workAdd(el){
+  const log=_work().querySelector('.work-log'),low=log.scrollHeight-log.scrollTop-log.clientHeight<40;
+  log.append(el);
+  if(low)log.scrollTop=log.scrollHeight;
+  log.classList.toggle('over',log.scrollHeight>log.clientHeight+4);
+  _chatFollow();
+}
+function _workDone(stopped,answer=''){
+  const w=_wk;_thoughtDone();_wk=null;_wkFrom=0;clearInterval(_wkTick);
+  if(!w)return;
+  const log=w.querySelector('.work-log'),runs=[...log.querySelectorAll('.run')];
+  if(!log.firstChild){w.remove();return;}
+  // A short sign-off must never leave the real answer folded away.
+  const said=[...log.children].filter(e=>e.classList.contains('say')&&!e.classList.contains('faked')).pop();
+  if(answer&&said&&_words(said._raw).length>Math.max(280,2*answer.length)){said.classList.replace('say','spark');w.after(said);}
+  const failed=runs.filter(r=>r.classList.contains('bad')).length,time=_took(Date.now()-w._from);
+  const what=runs.length?runs.length+(runs.length===1?' step':' steps'):'Thought';
+  w.querySelector('.work-now').textContent=stopped?'Stopped'+(runs.length?' after '+what:''):what+(runs.length?' in ':' for ')+time;
+  w.querySelector('.work-more').textContent=[...new Set(runs.map(r=>r.querySelector('.run-name').textContent))].join(', ');
+  w.querySelector('.work-bad').textContent=failed?failed+' failed':'';
+  w.classList.remove('live');
+  w.open=!!log.querySelector('details[open]');              // still reading one? leave it open
+}
+function _think(text){
+  if(!text)return;
+  if(_say&&_say._shut)_tuck();
+  const w=_work('Thinking');
+  if(!w._thought){
+    const t=w._thought=document.createElement('details');
+    t.className='thought live';t._raw='';t.ontoggle=()=>_thoughtDraw(t);
+    t.innerHTML='<summary><b>Thinking</b><span class="peek"></span></summary><div class="msg"></div>';
+    _workAdd(t);
+  }
+  w._thought._raw+=text;_thoughtDraw(w._thought);
+}
+// Some models drop line breaks into the middle of a sentence. Only a blank line really starts a new one.
+function _thoughtDraw(t){
+  const text=t._raw.replace(/\s+([.,;:!?])(?=\s|$)/g,'$1'),peek=t.querySelector('.peek');
+  if(peek.textContent.length<160)peek.textContent=text.slice(0,300).replace(/[*`#]/g,'').replace(/\s+/g,' ').trim().slice(0,160);
+  if(t.open){t.lastElementChild.innerHTML=_md(text);_chatFollow();}
+}
+function _thoughtDone(){
+  const t=_wk&&_wk._thought;
+  if(!t)return;
+  _wk._thought=null;t.classList.remove('live');t.querySelector('b').textContent='Thought';
 }
 function _toolDump(value){
   if(value===null||value===undefined) return '';
@@ -2631,21 +2700,6 @@ function _handleCognitive(d){
 
 function send(obj){ws&&ws.readyState===1&&ws.send(JSON.stringify(obj));}
 
-/* ====== TOOL ACTIVE INDICATOR ====== */
-let _toolTimer = null, _toolStartMs = 0;
-function _toolActiveStart(name){
-  const bar=$('tool-active-bar'), nm=$('tool-active-name'), tm=$('tool-active-timer');
-  if(!bar)return;
-  nm.textContent = name;
-  tm.textContent = '0s';
-  bar.classList.add('visible');
-  _toolStartMs = Date.now();
-  clearInterval(_toolTimer);
-  _toolTimer = setInterval(()=>{
-    const s = ((Date.now()-_toolStartMs)/1000).toFixed(1);
-    if(tm) tm.textContent = s+'s';
-  }, 200);
-}
 /* Everything alive in the room listens here. */
 function _live(d){
   if(d.type==='spark_delta'||(d.type==='thinking'&&d.delta))auraKick(Math.min(.4,.07+(d.text||'').length/90));
@@ -2660,7 +2714,6 @@ function _live(d){
   }
   _msnWatch(d);
 }
-function _toolActiveDone(){ _toolActiveClear(); }
 function _runStart(d){
   const el=document.createElement('details');
   el.className='run'; el.id='run-'+(d.call_id||'last');
@@ -2671,20 +2724,16 @@ function _runStart(d){
   const first=typeof own==='object'?(own.code||own.command||own.path||own.name||own.query||Object.values(own)[0]):own;
   el.querySelector('.run-hint').textContent=String(first===undefined?'':typeof first==='object'?JSON.stringify(first):first).trim().split('\n')[0].slice(0,90);
   el.querySelector('.run-in').textContent=args;
-  chat.appendChild(el); chat.scrollTop=chat.scrollHeight;
+  _tuck();_thoughtDone();_work('Using '+(d.tool||d.name||'a tool'));_workAdd(el);
 }
 function _runDone(d){
   const el=document.getElementById('run-'+(d.call_id||'last')); if(!el) return;
   const bad=d.status==='error', r=d.result;
-  el.classList.add(bad?'bad':'good'); el.open=bad||el.open;
+  el.classList.add(bad?'bad':'good');
   el.querySelector('.run-state').textContent=(bad?'failed, ':'')+((d.elapsed_ms||0)/1000).toFixed(2)+'s';
   el.querySelector('.run-out').textContent=(r&&typeof r==='object'&&Object.keys(r).length?_toolDump(r.stdout!==undefined&&!bad?r.stdout||'(printed nothing)':r):String(r||'')).slice(0,8000);
-  chat.scrollTop=chat.scrollHeight;
-}
-function _toolActiveClear(){
-  clearInterval(_toolTimer); _toolTimer=null;
-  const bar=$('tool-active-bar');
-  if(bar) bar.classList.remove('visible');
+  if(!_isGenerating)_workDone();       // a tool run for someone else, not for a message from this window
+  else if(_wk)_work('Thinking');
 }
 
 /* ====== SESSION HISTORY ====== */
@@ -2796,6 +2845,7 @@ function webulaToggleRelations(force){
 }
 function webulaToggleKind(kind,yes){
  if(!Object.prototype.hasOwnProperty.call(webulaKinds,kind))return;
+   clearTimeout(_webulaJoin.timer);                      // you're choosing links yourself now
    webulaKinds[kind]=yes;
  webulaTraceCancel();
  webulaGraphSignature='';
@@ -2827,6 +2877,34 @@ function webulaReceiveManual(data){
  webulaManualLinks=Array.isArray(data.links)?data.links.filter(x=>x&&x.source&&x.target&&x.kind):[];
  webulaGraphSignature='';
  webulaRender(true);
+}
+/* It bursts out as loose stars, floats for five seconds, then every link comes on and pulls it together. */
+const WEBULA_FLOAT_MS=5000;
+let _webulaJoin={scene:'',timer:0};
+function webulaCheckLinks(on){
+ for(const kind of Object.keys(webulaKinds))webulaKinds[kind]=on;
+ document.querySelectorAll('#wb-rel-panel input[type=checkbox]').forEach(box=>{box.checked=on;});
+}
+function webulaBurst(){
+ const scene=webulaSource+':'+webulaActiveMode+':'+(webulaSource==='engine'?webulaProjectName:webulaMountName);
+ if(scene===_webulaJoin.scene)return;
+ clearTimeout(_webulaJoin.timer);
+ _webulaJoin={scene,timer:setTimeout(webulaJoinUp,WEBULA_FLOAT_MS)};
+}
+function webulaJoinUp(){
+ if(_currentCenterTab!=='webula'||document.hidden){_webulaJoin.timer=setTimeout(webulaJoinUp,1000);return;}
+ _webulaJoin.timer=0;
+ webulaCheckLinks(true);
+ webulaGraph.d3VelocityDecay(.18);                       // loose enough to overshoot and bounce
+ webulaGraphSignature='';webulaRender(true);
+ webulaTraceMessage('All links on · use Links to pick which ones show');
+ setTimeout(()=>webulaGraph.d3VelocityDecay(.4),3500);
+}
+// Rebuilding the graph makes new nodes. Put each one where it already was, so links pull instead of re-bursting.
+function webulaKeepPlaces(graph){
+ const old=new Map((webulaGraph?.graphData().nodes||[]).map(n=>[n.id,n]));
+ for(const n of graph.nodes){const o=old.get(n.id);if(o&&Number.isFinite(o.x))Object.assign(n,{x:o.x,y:o.y,z:o.z,vx:o.vx,vy:o.vy,vz:o.vz});}
+ return graph;
 }
 function webulaMergeRelationships(nodes,treeLinks){
  if(webulaSource!=='engine')return {nodes,links:treeLinks};
@@ -3391,7 +3469,7 @@ function webulaRender(force=false){
   const files=webulaSource==='engine'?webulaFiles:Array.from(webulaMounted.keys());
   const sig=webulaSource+'-'+files.length+'-'+(files[0]||'')+'-'+(files[files.length-1]||'');
   if(sig!==webulaGraphSignature||force){
-    webulaCurrentGraph=webulaBuildGraph(files);
+    webulaCurrentGraph=webulaKeepPlaces(webulaBuildGraph(files));
     webulaGraphSignature=sig;
     const graphFileCount=webulaCurrentGraph.nodes.filter(n=>n.id.startsWith('file:')).length;
     const allDependencyCount=webulaDependencyLinks.length;
@@ -3429,6 +3507,7 @@ function webulaRender(force=false){
       if(!webulaGraph.__wbConfigured){webulaGraph.__wbConfigured=true;webulaApplyVisuals('init');}
       if(force||webulaGraph.graphData().nodes.length!==webulaCurrentGraph.nodes.length){
         webulaGraph.graphData(webulaCurrentGraph);
+        if(files.length)webulaBurst();
       }
     }
   }catch(e){console.warn('Webula graph:',e);$('webula-graph-empty').textContent='Graph failed, file browser still available.';$('webula-graph-empty').style.display='block';}
@@ -3591,6 +3670,8 @@ let _currentCenterTab = 'editor';
 let forgeTabActive = false;
 let _forgeCurrentName = '';
 let _forgeStreaming = false;
+let _forgeMine = false;    // this forge is you saving an edit
+let _forgeOriginal = '';   // the code as the agent wrote it
 let _mindActive = false;
 let _mindHasData = false;
 let _missionActive = false;
@@ -3792,8 +3873,7 @@ function _forgeStart(d){
   $('forge-editor').value = '';
   $('forge-push-btn').classList.remove('ready');
   $('forge-push-status').textContent = 'Streaming…';
-  // Auto-switch to forge tab
-  activateForgeTab();
+  _forgeOriginal = '';
   renderTabs();
 }
 function _forgeLine(d){
@@ -3809,27 +3889,38 @@ function _forgeLine(d){
 }
 function _forgeDone(d){
   _forgeStreaming = false;
-  $('forge-status').textContent = '✓ Forge complete — '+d.total_lines+' lines. Edit and push back, or leave as-is.';
+  $('forge-status').textContent = 'Live. Nothing to do.';
   $('forge-line-counter').textContent = '';
-  $('forge-push-btn').classList.add('ready');
-  $('forge-push-status').textContent = 'Ready. Edit the code above, then push to apply.';
+  _forgeOriginal = $('forge-editor').value;
+  forgeEdited();
+  if(_forgeMine){_forgeMine=false;$('forge-push-status').textContent='Saved. Your version is running.';}
+  else appendChat('<div class="tool">✓ '+escHtml((window._activeAgent||'The agent')+' made a tool: '+_forgeCurrentName)+'. It works from now on.</div>');
   renderTabs();
 }
 function _forgeResubmitResult(d){
   if(d.result && !d.result.error){
-    $('forge-push-status').textContent = '⚡ Pushed! tool_'+d.name+' is live.';
-    $('forge-status').textContent = '✓ Re-forged successfully.';
+    $('forge-push-status').textContent = 'Saved. '+d.name+' now runs your version.';
+    _forgeOriginal = $('forge-editor').value; $('forge-push-btn').hidden = true;
+    $('forge-status').textContent = 'Live. Nothing to do.';
   } else {
     const err = d.result ? d.result.error : 'Unknown error';
-    $('forge-push-status').textContent = '❌ '+(err||'Push failed');
+    _forgeMine = false;
+    $('forge-push-status').textContent = '❌ '+(err||'That did not save');
   }
+}
+function forgeEdited(){
+  const changed = !_forgeStreaming && !!_forgeCurrentName && $('forge-editor').value !== _forgeOriginal;
+  $('forge-push-btn').hidden = !changed;
+  $('forge-push-btn').classList.toggle('ready', changed);
+  $('forge-push-status').textContent = changed ? 'You changed the code. Save it to use your version.' : 'Change the code above only if you want your own version.';
 }
 function forgePush(){
   const code = $('forge-editor').value.trim();
   if(!code||!_forgeCurrentName) return;
-  $('forge-push-status').textContent = 'Pushing…';
+  $('forge-push-status').textContent = 'Saving…';
+  _forgeMine = true;
   $('forge-push-btn').classList.remove('ready');
-  send({type:'forge_resubmit', name:_forgeCurrentName, code:code, description:'Edited via forge stream'});
+  send({type:'forge_resubmit', name:_forgeCurrentName, code:code});
 }
 function forgeClear(){
   _forgeCurrentName='';_forgeStreaming=false;
@@ -3839,7 +3930,8 @@ function forgeClear(){
   $('forge-stream').innerHTML='';
   $('forge-editor').value='';
   $('forge-push-btn').classList.remove('ready');
-  $('forge-push-status').textContent='Complete the stream before pushing.';
+  $('forge-push-btn').hidden=true;
+  $('forge-push-status').textContent='Agents make their own tools. Nothing here needs you.';
   renderTabs();
 }
 
@@ -3961,7 +4053,7 @@ function _msnWatch(d){
       if(d.status==='error')el.querySelector('p').textContent=String(d.preview||'').slice(0,200);}
   }else if(d.type==='spark'){
     _msn.bad=/^(ERROR|🚫|⏱️|🔌|❌|⚠️)/.test(d.text||'');
-    $('mission-result').innerHTML=marked.parse(d.text||'');
+    $('mission-result').innerHTML=_md(d.text||'');
   }else if(d.type==='telemetry_update'){_msnEnd(_msn.bad?'Hit a wall':'Finished',_msn.bad?'failed':'done');}
 }
 
@@ -4670,21 +4762,97 @@ function termPrint(text,cls){
   }
   terminal.scrollTop=terminal.scrollHeight;
 }
-function tracePrint(data){
-  const output=$('terminal-output');
-  if(!output) return;
-  const el=document.createElement('div');
-  el.className='term-line full-trace';
-  el.textContent='◆ STREAM '+JSON.stringify(data,null,2);
-  output.appendChild(el);
-  while(output.children.length > 200){
-    output.removeChild(output.firstChild);
+/* ====== EVENTS ======
+   One line per thing the engine did, read from the session file on disk, so nothing drops off.
+   Open a line for all of it: thinking, what was sent, what came back. */
+const Ev={next:null,first:0,session:'',agent:'',waiting:{},timer:0};
+const evSecs=(a,b)=>{const s=(new Date(b)-new Date(a))/1000;return s>=60?Math.floor(s/60)+'m '+Math.round(s%60)+'s':s.toFixed(1)+'s';};
+const evNum=n=>Number(n||0).toLocaleString();
+// What a saved event means in plain words. null = the same thing is already shown by a fuller event.
+function evRead(r){
+  const main=(text,at=[r.at],bad=false)=>({text,at,bad,main:true}),quiet=(text,at=[r.at])=>({text,at,main:false});
+  const who=Ev.agent||'The agent',pair=(key,val)=>{const v=Ev.waiting[key];if(val)Ev.waiting[key]=val;else delete Ev.waiting[key];return v;};
+  switch(r.event){
+    case 'ws_in':case 'ws_out':case 'tool_call':case 'tool_result':case 'api_request':case 'api_response':case 'token_usage':case 'builder_cmd':return null;
+    case 'http_request_full':pair(r.transaction,r);return null;
+    case 'tool_call_full':pair('tool:'+(r.tool_name||r.tool),r);return null;
+    case 'http_response_full':{
+      const q=pair(r.transaction)||r,took=evSecs(q.timestamp,r.timestamp),tools=r.tools||[];
+      const cost=r.tokens_in!=null?' · '+evNum(r.tokens_in)+' tokens in, '+evNum(r.tokens_out)+' out':'';
+      const model=String(q.model||'').replace(/ \(work check\)$/,'').split('/').pop();
+      if(/work check/.test(q.model||''))return main('Checked '+who+"'s work in "+took+cost,[q.at,r.at]);
+      if(r.status&&r.status!==200)return main(model+' answered with error '+r.status,[q.at,r.at],true);
+      return main(who+(r.thinking_len?' thought and ':' ')+(tools.length?'reached for '+[...new Set(tools)].join(', '):'replied')+' in '+took+(tools.length?'':', no tools used')+' · '+model+cost,[q.at,r.at]);
+    }
+    case 'tool_result_full':{const c=pair('tool:'+(r.tool_name||r.tool)),bad=!!r.is_error;
+      return main((r.tool_name||r.tool)+(bad?' failed':' came back')+(r.elapsed_ms!=null?' after '+(r.elapsed_ms/1000).toFixed(1)+'s':''),[...(c?[c.at]:[]),r.at],bad);}
+    case 'http_error':return main('The model could not be reached: '+(r.error||''),[r.at],true);
+    case 'ws_in_full':return r.ui_type==='user_msg'?main('You: '+(r.text||'(picture)')):quiet('The screen asked for '+(r.cmd||r.ui_type));
+    case 'ws_out_full':return quiet(r.ui_type==='mind_graph'?'Mind map updated':'Sent to the screen: '+r.ui_type);
+    case 'engine_snapshot':Ev.agent=r.agent||Ev.agent;return quiet(who+': '+r.behavior_state+', '+r.gait+', temperature '+Number(r.aperture_temp||0).toFixed(2));
+    case 'system_prompt':return quiet('Agent file and instructions sent, '+evNum(r.prompt_len)+' characters');
+    case 'param_decision':return quiet('Settings for this turn, thinking '+(r.thinking_level||r.thinking||'not set'));
+    case 'turn_complete':return main('Turn '+r.turn_number+' done in '+(r.elapsed_ms/1000).toFixed(1)+'s, '+r.tool_loops+' round'+(r.tool_loops===1?'':'s'));
+    case 'work_check':return main('Not finished yet: '+r.missing,[r.at],true);
+    case 'tool_circle':return main(who+' was going in circles, so the engine stepped in',[r.at],true);
+    case 'agent_change':Ev.agent=r.to||Ev.agent;return main('Switched from '+r.from+' to '+r.to);
+    case 'faked_work':return main(who+' acted it out instead of doing it, so the engine sent it back',[r.at],true);
+    case 'model_change':return r.from===r.to?null:main('Model changed from '+String(r.from).split('/').pop()+' to '+String(r.to).split('/').pop());
+    case 'http_serve':return quiet('Page asked for '+r.path);
+    default:return {text:String(r.event).replace(/_/g,' ')+(r.error?': '+r.error:''),at:[r.at],main:/error|fail|forge/.test(r.event),bad:/error|fail/.test(r.event)};
   }
-  output.scrollTop=output.scrollHeight;
-  termOutputBuf.push(data);
-  if(termOutputBuf.length > 200) termOutputBuf.shift();
 }
-function clearTerm(){terminal.innerHTML='';$('terminal-output').innerHTML='';$('term-telemetry').innerHTML='';termOutputBuf.length=0;}
+function evLine(r){
+  const e=evRead(r);if(!e)return null;
+  const el=document.createElement('details'),s=document.createElement('summary'),t=document.createElement('time'),x=document.createElement('span');
+  el.className='ev'+(e.main?'':' quiet')+(e.bad?' bad':'');
+  t.textContent=r.timestamp?new Date(r.timestamp).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}):'';
+  x.textContent=e.text;s.append(t,x);el.append(s);
+  el.addEventListener('toggle',()=>{if(el.open&&el.children.length===1)evOpen(el,e.at);});
+  return el;
+}
+async function evOpen(el,spots){
+  const box=document.createElement('div');box.className='ev-body';box.textContent='Loading…';el.append(box);
+  const unwrap=v=>{try{return JSON.parse(v);}catch{return v;}};
+  const part=(name,v,shut)=>{if(v==null||v==='')return;const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');
+    d.open=!shut;s.textContent=name;p.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);d.append(s,p);box.append(d);};
+  try{
+    const full=await Promise.all(spots.map(at=>fetch('/api/events?at='+at).then(r=>r.json())));
+    box.textContent='';
+    for(const f of full){
+      if(typeof f.body==='string')f.body=unwrap(f.body);
+      if(typeof f.message==='string')f.message=unwrap(f.message);
+      const m=f.body?.choices?.[0]?.message;
+      if(m){part('Thinking',m.reasoning);part('Reply',m.content);part('Tools it asked for',m.tool_calls?.map(c=>c.function.name+' '+c.function.arguments).join('\n\n'));part('Tokens',f.body.usage);}
+      part('What it was given',f.arguments);part('What came back',f.result);
+    }
+    part('Raw data',full.length===1?full[0]:full,box.children.length>0);
+  }catch(err){box.textContent='Could not read this one: '+err.message;}
+}
+function evShow(all){$('ev-list').classList.toggle('all',all);$('ev-all').classList.toggle('on',all);$('ev-main').classList.toggle('on',!all);const o=$('terminal-output');o.scrollTop=o.scrollHeight;}
+async function evTick(){
+  clearTimeout(Ev.timer);
+  if(termMode!=='output')return;
+  if(!document.hidden)try{
+    const r=await fetch('/api/events'+(Ev.next==null?'':'?from='+Ev.next));
+    if(!r.ok)throw new Error('needs an engine restart');
+    const page=await r.json(),list=$('ev-list'),o=$('terminal-output');
+    if(page.session!==Ev.session){Ev.session=page.session;Ev.first=page.first;Ev.waiting={};list.replaceChildren();}
+    Ev.next=page.next;
+    const low=o.scrollHeight-o.scrollTop-o.clientHeight<60;
+    list.append(...page.rows.map(evLine).filter(Boolean));
+    $('ev-older').hidden=!Ev.first;
+    if(low&&page.rows.length)o.scrollTop=o.scrollHeight;
+  }catch(err){if(!$('ev-list').children.length)$('ev-list').textContent='Events could not load: '+err.message;}
+  Ev.timer=setTimeout(evTick,1500);
+}
+async function evOlder(){
+  const page=await(await fetch('/api/events?before='+Ev.first)).json(),o=$('terminal-output'),tall=o.scrollHeight;
+  const now={agent:Ev.agent,waiting:Ev.waiting};Ev.waiting={};
+  $('ev-list').prepend(...page.rows.map(evLine).filter(Boolean));
+  Object.assign(Ev,now);Ev.first=page.first;$('ev-older').hidden=!Ev.first;o.scrollTop+=o.scrollHeight-tall;
+}
+function clearTerm(){terminal.innerHTML='';$('ev-list').replaceChildren();$('term-telemetry').innerHTML='';}
 
 function switchTermTab(mode,el){
   termMode=mode;
@@ -4696,6 +4864,7 @@ function switchTermTab(mode,el){
   $('term-telemetry').style.display=mode==='telemetry'?'block':'none';
   $('term-input-wrap').style.display='none';
   $('terminal-output').style.display=mode==='output'?'block':'none';
+  if(mode==='output')evTick();
 }
 
 termInput.addEventListener('keydown',e=>{
@@ -4755,14 +4924,15 @@ $('flag-export').onclick=()=>{const blob=new Blob([JSON.stringify({format:'spark
 flagRender();
 
 /* ====== CHAT ====== */
-function appendChat(html){const d=document.createElement('div');d.innerHTML=html;chat.appendChild(d.firstElementChild||d);chat.scrollTop=chat.scrollHeight;}
+let _chatLow=true,_chatWas=0;
+chat.addEventListener('scroll',()=>{
+  const at=chat.scrollTop;
+  if(chat.scrollHeight-at-chat.clientHeight<60)_chatLow=true; else if(at<_chatWas-4)_chatLow=false;
+  _chatWas=at;
+},{passive:true});
+function _chatFollow(){if(_chatLow)chat.scrollTop=chat.scrollHeight;}
+function appendChat(html){const d=document.createElement('div');d.innerHTML=html;chat.appendChild(d.firstElementChild||d);_chatFollow();}
 function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-function toggleThink(id){
-  const el=document.getElementById(id);
-  if(!el) return;
-  const expanded=el.classList.toggle('expanded');
-  el.querySelector('.think-toggle').textContent=expanded?'Hide':'Show';
-}
 function toggleChat(){
   const p=$('chat-panel');
   const collapsed=p.classList.toggle('collapsed');
@@ -4781,7 +4951,7 @@ chatInput.addEventListener('keydown',e=>{
 function _sendChat(){
   if(_pendingCard&&!chatInput.value.trim()){_sendCardToEngine(_pendingCard);return;}
   if(chatInput.value.trim()||currentImgB64){
-    window._lastVoice=null;
+    window._lastVoice=null;_chatLow=true;
     const v=chatInput.value;
     let h='<div class="msg user">'+marked.parse(v||'[Image]');
     if(currentImgB64)h+='<img src="data:'+currentImgMime+';base64,'+currentImgB64+'" class="img-preview">';
@@ -5403,6 +5573,9 @@ function applyAppearance(){
   const op = (apConfig.opacity / 10).toFixed(2);
   document.documentElement.style.setProperty('--panel-opacity', op);
 
+  document.body.dataset.bg = apConfig.style;
+  document.body.style.setProperty('--bg-strength', apConfig.intensity / 5);
+
   // Canvas picks up apConfig automatically on next frame
 }
 
@@ -5529,9 +5702,9 @@ function _applyTokens(d){
   }
 
   function draw(){
-    if(apConfig.style==='waves'||apConfig.style==='pulse'){ctx.clearRect(0,0,W,H);requestAnimationFrame(draw);return;}
+    if(!['orbs','nebula','particles','off'].includes(apConfig.style)){ctx.clearRect(0,0,W,H);requestAnimationFrame(draw);return;}
     t++;
-    const speedMult = SPEED_MULT[apConfig.speed] || 0.4;
+    const speedMult = SPEED_MULT[apConfig.speed] ?? 0.4;
     const intensityScale = apConfig.intensity / 5;
     const style = apConfig.style;
 
@@ -5641,7 +5814,7 @@ function auraColour(css,el){
 (function(){
   let cv=$('wave-canvas'),gl=null,lostAt=0;
   const still=matchMedia('(prefers-reduced-motion: reduce)');
-  let prog=null,loc={},t=Math.random()*60,last=0;
+  let prog=null,loc={},t=Math.random()*60,vt=t,last=0;
   // Sleep, a driver hiccup or a graphics switch can take the drawing surface away at any
   // time. Build it again when it comes back, or on a fresh canvas when it does not.
   function light(){
@@ -5716,7 +5889,7 @@ void main(){
       vx.beginPath();
       for(let x=0;x<=w;x+=3){
         const u=x/w,env=Math.pow(Math.sin(Math.PI*u),1.7);
-        const y=h*.52+env*amp*(1-k*.13)*(Math.sin(u*(7+k*1.3)+t*(2.1+k*.35)+k)+.55*Math.sin(u*(15+k*2)-t*(2.9+Aura.heat*2)+k*2));
+        const y=h*.52+env*amp*(1-k*.13)*(Math.sin(u*(7+k*1.3)+vt*(2.1+k*.35)+k)+.55*Math.sin(u*(15+k*2)-vt*(2.9+Aura.heat*2)+k*2));
         x?vx.lineTo(x,y):vx.moveTo(x,y);
       }
       vx.strokeStyle='rgba('+c+','+(k?.30-.045*k:.95)+')';vx.lineWidth=k?1.4:2.2;vx.stroke();
@@ -5730,18 +5903,21 @@ void main(){
     Aura.heat+=(Aura.heatTo-Aura.heat)*ease(1.6);Aura.think+=(Aura.thinkTo-Aura.think)*ease(1.4);
     Aura.kick*=Math.exp(-dt*2.4);Aura.wash=Math.min(1,Aura.wash+dt/1.5);
     const speed=(SPEED_MULT[apConfig.speed]??.4)/.4;
-    t+=dt*speed*(still.matches?0:(.55+.9*Aura.heat+1.1*Aura.kick));
+    const calm=still.matches||apConfig.style==='stillwaves',pace=.55+.9*Aura.heat+1.1*Aura.kick;
+    if(!calm)t+=dt*speed*pace;
+    if(!still.matches)vt+=dt*pace;
     voice();
     if(lostAt&&now-lostAt>2500)relight();
-    const on=prog&&apConfig.style!=='off';cv.style.display=on?'block':'none';
+    const on=prog&&['waves','pulse','stillwaves'].includes(apConfig.style);cv.style.display=on?'block':'none';
     if(!on)return;
     const s=.6,w=Math.round(innerWidth*s),h=Math.round(innerHeight*s);
     if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h);}
     if(!isFinite(Aura.ox+Aura.oy)){Aura.ox=.2;Aura.oy=.8;}
     const g=apConfig.intensity/5;
-    gl.uniform2f(loc.R,w,h);gl.uniform2f(loc.O,Aura.ox,Aura.oy);gl.uniform1f(loc.T,t);gl.uniform1f(loc.H,Aura.heat*g);
-    gl.uniform1f(loc.K,Math.min(1,Aura.kick)*g);gl.uniform1f(loc.Q,Aura.think);gl.uniform1f(loc.W,Aura.wash);gl.uniform1f(loc.P,apConfig.style==='pulse'?g:0);
-    gl.uniform3fv(loc.A,Aura.from);gl.uniform3fv(loc.B,Aura.to);
+    gl.uniform2f(loc.R,w,h);gl.uniform2f(loc.O,Aura.ox,Aura.oy);gl.uniform1f(loc.T,t);gl.uniform1f(loc.H,(calm?.35:Aura.heat)*g);
+    gl.uniform1f(loc.K,calm?0:Math.min(1,Aura.kick)*g);gl.uniform1f(loc.Q,calm?0:Aura.think);gl.uniform1f(loc.W,calm?1:Aura.wash);gl.uniform1f(loc.P,apConfig.style==='pulse'?g:0);
+    const tint=calm?Aura.from.map((v,i)=>v+(Aura.to[i]-v)*Aura.wash):null;   // a plain fade, no ripple
+    gl.uniform3fv(loc.A,tint||Aura.from);gl.uniform3fv(loc.B,tint||Aura.to);
     gl.drawArrays(gl.TRIANGLES,0,3);
   }
   requestAnimationFrame(draw);
