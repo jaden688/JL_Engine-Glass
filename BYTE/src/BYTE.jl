@@ -1614,15 +1614,20 @@ Tool availability is represented separately by the tool schemas on this request.
 end
 
 
-# A normal exit waits for Python's threads, and an open terminal never lets go of its one.
-# So put everything away by hand, then leave.
+# A normal exit waits for Python's threads, and an open terminal never lets go of its one, so go without asking.
+function _gone(code)
+    flush(stdout); flush(stderr)
+    Sys.iswindows() ? ccall((:_exit, "ucrtbase"), Cvoid, (Cint,), code) : ccall(:_exit, Cvoid, (Cint,), code)
+end
+# The last thing added at exit runs first, so call this before adding the ones that put things away.
+_leave_at_exit!() = atexit(_gone)
+# Leaving from inside the engine: put everything away by hand, then go.
 function _leave(code::Int)
     for tidy in (_webula_terminal_close, _browser_stop!, () -> _db_end_session(_session_id[]),
                  () -> _state[:db] === nothing || SQLite.execute(_state[:db], "PRAGMA wal_checkpoint(TRUNCATE);"))
         try tidy() catch e; @warn "Tidy-up step failed on the way out" exception=e end
     end
-    flush(stdout); flush(stderr)
-    Sys.iswindows() ? ccall((:_exit, "ucrtbase"), Cvoid, (Cint,), code) : ccall(:_exit, Cvoid, (Cint,), code)
+    _gone(code)
 end
 
 function process_message(ws, raw_msg::String, history::Vector, engine)

@@ -477,6 +477,7 @@ function app_main(; host::String=get(ENV, "SPARKBYTE_HOST", DEFAULT_HOST),
     BYTE.install_cognitive_callback!(engine)
     _start_julian_autonomous_loop!(root)
 
+    BYTE._leave_at_exit!()    # first in, so it runs after the three below
     atexit() do
         try
             SQLite.execute(db, "PRAGMA wal_checkpoint(TRUNCATE);")

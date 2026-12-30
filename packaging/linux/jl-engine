@@ -47,7 +47,11 @@ case "${1:-}" in
     julia_run -e 'using JLEngine' </dev/null >"$LOG" 2>&1; exit $? ;;
   --stop)
     # The file goes first: that is how the copy waiting on the engine knows this was on purpose.
-    if [ -f "$PIDFILE" ]; then PID="$(cat "$PIDFILE")"; rm -f "$PIDFILE"; kill "$PID" 2>/dev/null; fi; exit 0 ;;
+    [ -f "$PIDFILE" ] || exit 0
+    PID="$(cat "$PIDFILE")"; rm -f "$PIDFILE"; kill "$PID" 2>/dev/null
+    # Wait until it's really gone, so an update never swaps files under it. A frozen one gets no say.
+    for _ in $(seq 40); do kill -0 "$PID" 2>/dev/null || exit 0; sleep 0.25; done
+    kill -9 "$PID" 2>/dev/null; exit 0 ;;
 esac
 
 # Already running: just bring the window up.
