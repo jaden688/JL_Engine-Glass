@@ -786,11 +786,24 @@ function _validate_forge_code(name::String, code::String)
     errors
 end
 
+# A call arrives as JSON's own types. A forged tool written for a Dict passed its trial run, then turned every
+# real call down, so tools always get plain Dicts and Vectors.
+_plain(x, depth::Int=0) = depth > 64 ? x :
+    x isa AbstractDict ? Dict{String,Any}(string(k) => _plain(v, depth + 1) for (k, v) in x) :
+    x isa AbstractVector ? Any[_plain(v, depth + 1) for v in x] : x
+
+# Some models send a new tool's parameters as a piece of text.
+function _forge_parameters(given)
+    given isa AbstractString && (given = try JSON.parse(given) catch; nothing end)
+    return given isa AbstractDict ? _plain(given) :
+        Dict{String,Any}("type"=>"OBJECT", "properties"=>Dict{String,Any}(), "required"=>String[])
+end
+
 """
     _validate_schema_shape(v; max_depth=64) -> Union{Nothing,String}
 
 Walk a forged-tool `parameters` schema and reject anything that would make
-`_normalize_schema` blow the stack: cyclic dict references or excessive depth.
+`_clean_schema` run away: cyclic dict references or excessive depth.
 Returns `nothing` if safe, or an error string describing the problem.
 """
 function _validate_schema_shape(v; max_depth::Int=64)
@@ -831,13 +844,12 @@ end
 const _CODE_FAULT = r"UndefVarError|MethodError|UndefKeywordError|FieldError|TypeError|StackOverflowError|ParseError|not found in current path"
 function _first_try(run, parameters)
     args = Dict{String,Any}()
-    if parameters isa AbstractDict
-        props = get(parameters, "properties", Dict())
-        for name in get(parameters, "required", collect(keys(props)))
-            kind = uppercase(string(get(get(props, name, Dict()), "type", "STRING")))
-            args[name] = kind in ("INTEGER", "NUMBER") ? 1 : kind == "BOOLEAN" ? false :
-                kind == "ARRAY" ? Any[] : kind == "OBJECT" ? Dict{String,Any}() : "test"
-        end
+    schema = _tool_parameters_schema(Dict("parameters" => parameters))    # as the model will be shown it
+    listed = parameters isa AbstractDict && get(parameters, "required", nothing) isa AbstractVector
+    for name in (listed ? schema["required"] : keys(schema["properties"]))
+        kind = schema["properties"][name]["type"]
+        args[name] = kind in ("integer", "number") ? 1 : kind == "boolean" ? false :
+            kind == "array" ? Any[] : kind == "object" ? Dict{String,Any}() : "test"
     end
     result = try run(args) catch e; Dict("error" => sprint(showerror, e)) end
     said = result isa AbstractDict ? string(get(result, "error", "")) :
@@ -864,8 +876,7 @@ function tool_forge_new_tool(args)
         name        = string(args["name"])
         code        = string(args["code"])
         description = string(get(args, "description", "Dynamically forged tool: $name"))
-        parameters  = get(args, "parameters", Dict{String,Any}(
-            "type"=>"OBJECT","properties"=>Dict{String,Any}(),"required"=>String[]))
+        parameters  = _forge_parameters(get(args, "parameters", nothing))
         # Gemini requires type=OBJECT whenever properties/required are present
         if (haskey(parameters, "properties") || haskey(parameters, "required")) &&
            uppercase(string(get(parameters, "type", ""))) != "OBJECT"
@@ -903,7 +914,7 @@ function tool_forge_new_tool(args)
         end
 
         # Malformed/cyclic parameter schemas would blow the stack inside
-        # _normalize_schema on every turn — advisory: warn and fall back to an
+        # _clean_schema on every turn — advisory: warn and fall back to an
         # empty schema instead of rejecting the forge.
         schema_err = _validate_schema_shape(parameters)
         if schema_err !== nothing
@@ -1781,7 +1792,7 @@ function dispatch(name::String, args; agent::String="SparkByte")
     fn === nothing && return Dict("error" => "Unknown tool: $name. Available: $(join(sort(collect(keys(TOOL_MAP))), ", "))")
     t0 = datetime2unix(now())
     result = try
-        fn(args)
+        fn(_plain(args))
     catch e
         bt = sprint(showerror, e, catch_backtrace())
         # ── Broken forge protocol ─────────────────────────────────────────────

@@ -21,15 +21,16 @@ HTTP.WebSockets.send(ws::FakeSocket, msg) = (push!(ws.sent, String(msg)); nothin
 _says(text) = Dict("content" => text)
 _calls(tool, args=Dict()) = Dict("tool_calls" => [Dict("index" => 0, "id" => "call_1", "type" => "function",
     "function" => Dict("name" => tool, "arguments" => JSON.json(args)))])
+_refuses(message; code=400) = HTTP.Response(code, JSON.json(Dict("error" => Dict("code" => code, "message" => message))))
 _verdict(done, missing="") = JSON.json(Dict("done" => done, "missing" => missing))
 _last_text(r) = r.history[end]["parts"][1]["text"]
 _tools_used(h) = [t["name"] for t in h["tools"]]
 
 """
 Run one real turn against a scripted model. `script` is the agent's replies in order, or a function of
-(step, request). `verdicts` is what the work check answers, in order. `before` is the chat so far.
+(step, request). A reply can also be `_refuses(...)`. `verdicts` is what the work check answers, in order. `before` is the chat so far.
 """
-function _turn(script, message; verdicts=[_verdict(true)], before=Any[])
+function _turn(script, message; verdicts=[_verdict(true)], before=Any[], chat_mode=false)
     asked, checks = Any[], Any[]
     server = HTTP.serve!("127.0.0.1", 18990; listenany=true, verbose=-1) do req
         body = JSON.parse(String(req.body))
@@ -37,21 +38,22 @@ function _turn(script, message; verdicts=[_verdict(true)], before=Any[])
         push!(checking ? checks : asked, body)
         delta = checking ? _says(verdicts[min(length(checks), length(verdicts))]) :
             script isa Function ? script(length(asked), body) : script[min(length(asked), length(script))]
+        delta isa HTTP.Response && return delta
         line = JSON.json(Dict("model" => "fake", "choices" => [Dict("index" => 0, "delta" => delta, "finish_reason" => "stop")]))
         return HTTP.Response(200, ["Content-Type" => "text/event-stream"], "data: $line\n\ndata: [DONE]\n\n")
     end
     db = withenv(() -> JLEngine._open_memory_db(_ENGINE_ROOT), "SPARKBYTE_STATE_DIR" => mktempdir())
     before_db, before_model = BYTE._state[:db], BYTE._current_model
-    history = copy(before)
+    history, socket = copy(before), FakeSocket(String[])
     try
         BYTE._state[:db] = db
         BYTE._set_backend_model!("ollama:fake")
         BYTE._generation_abort[] = false   # the server clears this before every message
         engine = JLEngine.JLEngineCore(JLEngine.EngineConfig(root_dir=joinpath(_ENGINE_ROOT, "data")))
         withenv("OLLAMA_OPENAI_ENDPOINT" => nothing, "OLLAMA_BASE_URL" => "http://127.0.0.1:$(HTTP.port(server))") do
-            BYTE.process_message(FakeSocket(String[]), JSON.json(Dict("type" => "user_msg", "text" => message)), history, engine)
+            BYTE.process_message(socket, JSON.json(Dict("type" => "user_msg", "text" => message, "chat_mode" => chat_mode)), history, engine)
         end
-        return (; asked, checks, history, reloaded=BYTE._load_recent_conversation_history())
+        return (; asked, checks, history, sent=socket.sent, reloaded=BYTE._load_recent_conversation_history())
     finally
         BYTE._state[:db] = before_db
         BYTE._set_backend_model!(before_model)
@@ -69,6 +71,19 @@ end
         @test !BYTE._only_talked(_reply("banter"), ":3", _TOOL_NAMES)
         @test !BYTE._only_talked("I've got `browse_url` and `run_command`, so I can look anything up.", "what can you do", _TOOL_NAMES)
         @test !BYTE._only_talked("You'd call `browse_url(\"https://example.com\")`.", "give me an example of using the browser", _TOOL_NAMES)
+    end
+
+    @testset "Saying it did something on the computer is spotted" begin
+        for said in ("Already checked! The answer hasn't changed. There are 13 files in C:\\demo\\stuff. ✨",
+                "Scanning the landscape… Okay, I just checked. There are 13 files in the directory.",
+                "✨ Saved to notes.txt.", "I've opened the page for you.", "Done:\n- Wrote ~/demo/list.md", "**Created** `report.html`")
+            @test BYTE._claims_work(said)
+        end
+        for said in ("I can't look in that folder while tools are off.", "I can read files, run commands and open a browser.",
+                "You created the file in the wrong folder, so the script never saw it.", "Open the folder and look for a file called notes.txt.",
+                "I made you a poem about rain.", "Want me to open the page?", _reply("banter"))
+            @test !BYTE._claims_work(said)
+        end
     end
 
     @testset "A tool call typed out as text is cut, and made for real" begin
@@ -120,6 +135,16 @@ end
         end
     end
 
+    @testset "An agent with no tools this turn knows it, and why" begin
+        r = _turn([_says("Tools are off, so I can't open it.")], "open my notes"; chat_mode=true)
+        told = r.asked[1]["messages"][1]["content"]
+        @test !haskey(r.asked[1], "tools")
+        @test occursin("You have no tools this turn", told)
+        @test occursin("Just talking", told)
+        @test !occursin("carry it all the way through", told)
+        @test !occursin("You have no tools this turn", _turn([_says("Hi.")], "hey").asked[1]["messages"][1]["content"])
+    end
+
     @testset "A faked turn is sent back and becomes real work" begin
         r = _turn([_says(_reply("faked_do_it")), _calls("get_os_info"), _says("Done. It's Windows.")], "do it")
         @test length(r.asked) == 3
@@ -132,6 +157,54 @@ end
         r = _turn([_says(_reply("faked_do_it"))], "do it")
         @test length(r.asked) == 4
         @test occursin("Nothing ran in this reply", _last_text(r))
+    end
+
+    # Qwen said this on 2026-12-30 with no tool call behind it, and it went through as done.
+    @testset "Saying it was done without doing it is checked" begin
+        made_up = "Word reversed! Wrote \"levarg\" into C:\\demo\\back1.txt and read it back. The file says: levarg ✨"
+        r = _turn([_says(made_up), _calls("get_os_info"), _says("Now it's really there.")], "write gravel backwards into C:\\demo\\back1.txt";
+            verdicts=[_verdict(false, "no file was written"), _verdict(true)])
+        @test length(r.asked) == 3
+        @test occursin("no file was written", r.asked[2]["messages"][end]["content"])
+        @test _last_text(r) == "Now it's really there."
+    end
+
+    @testset "With no tools, made-up work is taken back" begin
+        made_up = "Okay, I just checked. There are 13 files in the C:\\demo directory. Report delivered. 📊"
+        r = _turn([_says(made_up), _says("I can't look while tools are off.")], "how many files are in C:\\demo"; chat_mode=true)
+        @test length(r.asked) == 2
+        @test occursin("nothing was done or looked up", r.asked[end]["messages"][end]["content"])
+        @test _last_text(r) == "I can't look while tools are off."
+        stuck = _turn([_says(made_up)], "how many files are in C:\\demo"; chat_mode=true)
+        @test length(stuck.asked) == 2
+        @test occursin("Nothing ran in this reply", _last_text(stuck))
+        @test length(_turn([_says("I made you a poem about rain.")], "cheer me up"; chat_mode=true).asked) == 1
+    end
+
+    # Every message to Mistral's newest models failed on this until 2026-12-30.
+    @testset "A setting the model won't take is left out, and the message goes through" begin
+        r = _turn((_, body) -> haskey(body, "top_p") ? _refuses("top_p is controlled by reasoning_effort for this model; omit it or use 1.0.") : _says("Hi."), "hey")
+        @test _last_text(r) == "Hi."
+        @test length(r.asked) == 2
+        @test haskey(r.asked[end], "temperature") && haskey(r.asked[end], "tools")
+        always = _turn([_refuses("temperature, top_p, tools: all wrong")], "hey")
+        @test length(always.asked) <= 6
+    end
+
+    @testset "A model that takes no tools still answers, and knows it has none" begin
+        try
+            r = _turn((_, body) -> haskey(body, "tools") ? _refuses("registry.ollama.ai/library/fake:latest does not support tools") : _says("I can't open it."), "open my notes")
+            @test _last_text(r) == "I can't open it."
+            @test occursin("ollama:fake can't use tools", r.asked[end]["messages"][1]["content"])
+            @test !haskey(_turn([_says("Hi.")], "hey").asked[1], "tools")    # it knows from then on
+        finally
+            isdefined(BYTE, :_NO_TOOLS_SEEN) && empty!(BYTE._NO_TOOLS_SEEN)
+        end
+    end
+
+    @testset "Out of credit says what to do about it" begin
+        r = _turn([_refuses("Insufficient credits. Add more using https://openrouter.ai/settings/credits"; code=402)], "hey")
+        @test any(m -> occursin("Not enough OpenRouter credit", m) && occursin("Free", m), r.sent)
     end
 
     @testset "Unfinished work is sent back with what is missing" begin

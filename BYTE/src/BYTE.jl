@@ -164,13 +164,6 @@ const  _generation_abort = Ref(false)   # set true to break the agentic loop
 # Free models that answered in character and used tools when tested on 2026-12-28.
 const _FREE_BACKUPS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
 
-const _GEMMA_MODELS = [
-    "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-3-27b-it", "gemma-3-12b-it",
-    "google/gemma-2-27b-it", "google/gemma-2-9b-it"
-]
-const _NO_TOOL_MODELS = String[]
-const _NO_TOOL_MODEL_PREFIXES = ["x-ai/", "poolside/"]
-
 # Real token streaming. Sends each piece to the UI as it arrives, then returns the
 # same shape as a non-streamed response so the agent loop does not change.
 function _ui_delta(ws, msg)
@@ -352,6 +345,11 @@ function _cut_typed_call(reply::AbstractString)::String
     return rstrip(before)
 end
 _stopped_to_ask(reply::AbstractString) = occursin(r"(?i)\b(want me to|should i|shall i|ready for me to|say the word)\b", last(reply, 300))
+# Says it did something on the computer: "I just checked the folder", "Wrote it to notes.txt". With no tool call
+# behind it, that is either from earlier in the chat or made up.
+const _DID = r"(?:\bI(?:['’]ve| have)?(?: just| already| also)*\s+|(?:^|[.!?:\n—–])[^\w\n]*(?:(?:just|already|all)\s+)?)(?:wrote|written|saved|created|made|built|ran|executed|checked|looked|scanned|counted|listed|searched|opened|visited|read|fetched|downloaded|installed|deleted|removed|moved|copied|renamed|updated|edited|changed|fixed|tested|started|launched)\b"i
+const _ON_THE_COMPUTER = r"\b[a-z]:\\|(?:^|[\s`\"'(])~?/[\w.-]+/|\b[\w-]+\.(?:txt|md|py|jl|js|json|csv|html?|pdf|docx?|xlsx?|png|jpe?g|log|exe|sh|bat|ps1)\b|\b(?:files?|folders?|director(?:y|ies)|desktop|script|command|terminal|browser|web ?site|web ?page|page)\b"i
+_claims_work(reply::AbstractString) = occursin(_DID, reply) && occursin(_ON_THE_COMPUTER, reply)
 
 const _CHECK_RULES = """
 You check an agent's work for the person who asked for it. Answer with JSON only: {"done": true or false, "missing": "one short sentence"}
@@ -396,9 +394,9 @@ _tool_memory(name, args, res) = Dict{String,Any}("name"=>string(name),
     "args"=>Dict{String,Any}(string(k) => (v isa Union{Number,Bool} ? v : _clip(v, 400)) for (k, v) in pairs(args)),
     "result"=>_clip(res, 600))
 
-function _identity_close(engine, elsewhere; hands::Bool=true)
+function _identity_close(engine, elsewhere; no_tools::String="")
     me = string(engine.current_agent_name)
-    lines = hands ? _home_lines() : String[]
+    lines = isempty(no_tools) ? _home_lines() : String[]
     if !isempty(elsewhere)
         push!(lines, "--- WHAT THE USER RECENTLY DID WITH OTHER AGENTS (background, not your words) ---")
         for (speaker, asked, answered) in last(elsewhere, 6)
@@ -409,8 +407,11 @@ function _identity_close(engine, elsewhere; hands::Bool=true)
     end
     push!(lines, "=== YOU ARE $(uppercase(me)) ===")
     push!(lines, "Everything you write is $me speaking, as the JSON above defines $me. No other agent's name, voice or catchphrases are yours.")
-    push!(lines, "$me is a working JL Engine agent, not a character or a part being played. The voice is yours and the work is real: never act a tool out, use it.")
-    hands && push!(lines, "Given a job, carry it all the way through in this turn. Look it up, try it, fix what breaks, try another way. Never stop to ask whether to keep going. Stop when it is done, or when you need something only the user has, and then say exactly what.")
+    push!(lines, "$me is a working JL Engine agent, not a character or a part being played. The voice is yours and the work is real" *
+        (isempty(no_tools) ? ": never act a tool out, use it." : "."))
+    push!(lines, isempty(no_tools) ?
+        "Given a job, carry it all the way through in this turn. Look it up, try it, fix what breaks, try another way. Never stop to ask whether to keep going. Stop when it is done, or when you need something only the user has, and then say exactly what." :
+        "You have no tools this turn: $no_tools. You can still talk, think and write. If the user wants something looked up or done on the computer, say plainly that you can't right now and why. Never say or act as if you did it.")
     return "\n\n" * join(lines, "\n")
 end
 
@@ -426,10 +427,22 @@ function _announce_agent!(engine)
     _broadcast(_build_mind_graph(engine))
 end
 
-function _model_supports_tools(model::AbstractString)::Bool
-    model in _NO_TOOL_MODELS && return false
-    any(prefix -> startswith(model, prefix), _NO_TOOL_MODEL_PREFIXES) && return false
-    return true
+const _NO_TOOLS_SEEN = Set{String}()    # models that turned tools down since the engine started
+# Which part of a message a model turned down, when it says so. Some refuse everything over one setting.
+function _refused_part(problem, payload)
+    problem === nothing && return nothing
+    said = lowercase(JSON.json(problem))
+    haskey(payload, "tools") && occursin(r"not support tools|support tool use|not support function", said) && return "tools"
+    for part in ("top_p", "temperature", "tool_choice", "reasoning")
+        haskey(payload, part) && occursin(part, said) && return part
+    end
+    return nothing
+end
+# Why this turn has no tools, or "" when it has them. The agent is told, so it never acts as if it had them.
+function _no_tools_because(chat_mode, model::AbstractString)::String
+    chat_mode && return "the user has tools switched off, and the \"Just talking\" button at the top turns them back on"
+    model in _NO_TOOLS_SEEN || !(startswith(model, "ollama:") || _or_supports(model, "tools")) || return ""
+    return "$model can't use tools, and the ones marked 🛠 in the model list can"
 end
 
 # Confirmation flag and pending store
@@ -1930,11 +1943,12 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     # Full agent JSON MUST initialize before smaller runtime snippets.
     # Never prepend the giant generic self-context block: it can compete with
     # the active agent's own identity. The separate core runtime still has it.
-    sys_prompt = _compose_authoritative_agent_prompt(
+    brief = _compose_authoritative_agent_prompt(
         engine, boot_prompt, cognitive_state, mpf_directive)
     prior_history, elsewhere = _own_history(isempty(history) ? Any[] : history[1:end-1], string(engine.current_agent_name))
-    sys_prompt *= _identity_close(engine, elsewhere;
-        hands=!chat_mode && !(_current_model in _GEMMA_MODELS) && _model_supports_tools(_current_model))
+    no_tools = _no_tools_because(chat_mode, _current_model)
+    chat_mode = !isempty(no_tools)
+    sys_prompt = brief * _identity_close(engine, elsewhere; no_tools)
 
     # ── Provider profiles ───────────────────────────────────────────────────
     # Single source of truth for every provider's capabilities and wire‑up.
@@ -1983,10 +1997,6 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     _sent = provider == "openrouter" ? _or_thinking(turn_model, think_level; hands=!chat_mode) : nothing
     gen_config["thinking_config"] = Dict("thinking_level" => _sent === nothing ? "not supported" :
         "$(think_level) → $(get(_sent, "effort", get(_sent, "enabled", false) ? "on" : "off"))")
-    # Gemma → force chat mode (no tools)
-    if _current_model in _GEMMA_MODELS || !_model_supports_tools(_current_model)
-        chat_mode = true
-    end
 
     log_system_prompt(sys_prompt, snapshot)
     log_param_decision(gen_config, snapshot)
@@ -1995,63 +2005,6 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         "emotion"=>string(something(get(emotion, "label", nothing), "steady")),
         "style"=>string(something(get(emotion, "style", nothing), "")),
         "temperature"=>round(temp; digits=2), "thinking"=>think_level, "gait"=>_current_gear)))
-
-    # ── Schema normalizer ─────────────────────────────────────────────────────
-    # Gemini uses UPPERCASE JSON schema types (STRING, OBJECT, ARRAY…)
-    # OAI providers require lowercase (string, object, array…)
-    # This runs recursively so forged tools get the same treatment.
-    function _normalize_schema(v::AbstractDict)
-        # Guard against runaway/cyclic schemas (e.g. a forged tool whose
-        # `parameters` is self-referential or pathologically deep). Without
-        # this floor the recursion blows the Julia stack at turn start —
-        # before the agentic loop's try/catch — and poisons every turn.
-        out = Dict{String,Any}()
-        obj_schema = false
-        for (k, val) in v
-            if k == "type" && val isa String
-                lowered = lowercase(val)
-                out[k] = lowered
-                obj_schema = lowered == "object"
-            else
-                out[k] = val
-            end
-        end
-        if obj_schema
-            props = get(out, "properties", Dict{String,Any}())
-            normalized_props = Dict{String,Any}()
-            if props isa AbstractDict
-                for (pk, pv) in pairs(props)
-                    if pv isa AbstractDict
-                        prop = Dict{String,Any}(string(k) => v for (k, v) in pairs(pv))
-                        haskey(prop, "type") && prop["type"] isa String && (prop["type"] = lowercase(prop["type"]))
-                        normalized_props[string(pk)] = prop
-                    else
-                        normalized_props[string(pk)] = pv isa Bool ? pv : Dict{String,Any}("type"=>"string", "description"=>string(pv))
-                    end
-                end
-            end
-            out["properties"] = normalized_props
-            req = get(out, "required", Any[])
-            out["required"] = req isa AbstractVector ? [string(r) for r in req if haskey(normalized_props, string(r))] : Any[]
-        end
-        out
-    end
-    _normalize_schema(v) = v   # passthrough for non-Dict
-
-    function _tool_parameters_schema(d)
-        params = _normalize_schema(get(d, "parameters", Dict{String,Any}()))
-        if !(params isa AbstractDict)
-            params = Dict{String,Any}()
-        end
-        params = Dict{String,Any}(string(k) => v for (k, v) in pairs(params))
-        params["type"] = lowercase(string(get(params, "type", "object")))
-        params["type"] != "object" && (params["type"] = "object")
-        props = get(params, "properties", Dict{String,Any}())
-        params["properties"] = props isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in pairs(props)) : Dict{String,Any}()
-        req = get(params, "required", Any[])
-        params["required"] = req isa AbstractVector ? [string(r) for r in req if haskey(params["properties"], string(r))] : Any[]
-        return params
-    end
 
     # Build tool schemas in the format the current provider needs
     # Built fresh for every request, so a tool forged this turn can be used this turn.
@@ -2070,6 +2023,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     served_model = turn_model
     busy_tries = 0
     tried_models = Set{String}([turn_model])
+    refused = Set{String}()                # settings this model turned down, left out for the rest of the turn
     turn_tools = Any[]
     fakes = 0                              # replies in a row that only acted the work out
     fresh_results = 0                      # results this turn had not seen before
@@ -2209,7 +2163,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
 
         # Build payload from profile — profile is the single source of truth
         payload = Dict{String,Any}("model"=>actual_model, "messages"=>oai_messages)
-        takes(p) = provider != "openrouter" || _or_supports(actual_model, p)
+        takes(p) = !(p in refused) && (provider != "openrouter" || _or_supports(actual_model, p))
         takes("temperature") && (payload["temperature"] = temp)
         pp["supports_top_p"] && takes("top_p") && (payload["top_p"] = top_p)
         force_synthesis = loop_iter >= max_tool_loops || stale_rounds >= 5
@@ -2224,7 +2178,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         _backend_last_request_provider[] = provider
         _backend_last_request_status[] = "sent"
         _broadcast(_backend_state_payload())
-        if provider == "openrouter"
+        if provider == "openrouter" && takes("reasoning")
             thinking = _or_thinking(actual_model, think_level; hands=haskey(payload, "tools"))
             thinking === nothing || (payload["reasoning"] = thinking)
         end
@@ -2242,6 +2196,18 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         audit_api_response(audit_tag, status, raw_response)
 
         problem = get(data, "error", nothing)
+        part = _refused_part(problem, payload)
+        if part !== nothing
+            push!(refused, part)
+            if part == "tools"
+                push!(_NO_TOOLS_SEEN, turn_model)
+                no_tools = _no_tools_because(false, turn_model)
+                filter!(m -> get(m, "role", "") != "tool" && !haskey(m, "tool_calls"), oai_messages)
+                oai_messages[1] = Dict("role"=>"system", "content"=>brief * _identity_close(engine, elsewhere; no_tools))
+            end
+            loop_iter -= 1
+            continue
+        end
         if problem isa AbstractDict && string(get(problem, "code", status)) == "429" && endswith(served_model, ":free")
             busy_tries += 1
             if busy_tries == 1
@@ -2273,7 +2239,9 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 raw = meta isa AbstractDict ? get(meta, "raw", nothing) : nothing
                 raw === nothing || (error_message = first(string(raw), 500))
             end
-            err_msg = if error_code == "provider_unavailable"
+            err_msg = if error_code == "402"
+                "**Not enough OpenRouter credit for this model.** Add some at https://openrouter.ai/settings/credits, or pick a model under Free in the model list."
+            elseif error_code == "provider_unavailable"
                 "ERROR: OpenRouter provider unavailable for model $actual_model. $error_message Try a different model or retry later."
             else
                 "ERROR: No response from $provider for model $actual_model. $error_message"
@@ -2405,13 +2373,22 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     continue
                 end
                 reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
-            elseif haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt))
+            elseif !isempty(no_tools) && _claims_work(reply_txt)
+                if fakes < 1
+                    fakes += 1
+                    _send_back("You have no tools this turn, so nothing was done or looked up just now. If your reply says it was, write it again without that, and say plainly what you can't do right now and why. If it only talks about something from earlier in the chat, send it again as it was.",
+                        "$me has no tools right now but said the work was done. Sent back to set it straight."; faked=true)
+                    log_event("faked_work", Dict{String,Any}("agent"=>me, "loop_iter"=>Int(loop_iter)))
+                    continue
+                end
+                reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
+            elseif haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt) || _claims_work(reply_txt))
                 _ui_delta(ws, Dict("type"=>"work_status", "text"=>"Checking the work"))
                 before = join([get(h, "role", "") == "user" ? "User: " * first(_turn_text(h), 500) : "Agent: " * last(_turn_text(h), 400)
                     for h in last(prior_history, 4)], "\n")
                 unfinished = _still_missing(txt, turn_tools, join(vcat(told, reply_txt), "\n\n"); before) do messages
                     check = Dict{String,Any}("model"=>actual_model, "messages"=>messages, "stream"=>true)
-                    thinking = provider == "openrouter" ? _or_thinking(actual_model, "medium") : nothing
+                    thinking = provider == "openrouter" && takes("reasoning") ? _or_thinking(actual_model, "medium") : nothing
                     thinking === nothing || (check["reasoning"] = thinking)
                     check_body = JSON.json(check)
                     check_tag = audit_api_request(turn_model * " (work check)", provider, api_url, check_body)
@@ -2425,7 +2402,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     if fresh_results > checked_at && sent_back < 4
                         checked_at = fresh_results; sent_back += 1
                         _send_back("Your work was checked and it isn't finished: $unfinished Keep going until it really is. If only the user can supply what you need, say exactly what.",
-                            "Checked $me's work: not finished. $unfinished Going back in.")
+                            "Checked $me's work: not finished. $unfinished Going back in."; faked=isempty(turn_tools) && _claims_work(reply_txt))
                         continue
                     end
                     reply_txt *= "\n\n**Not finished: $unfinished**"
