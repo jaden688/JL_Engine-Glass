@@ -169,16 +169,32 @@ end
         @test _last_text(r) == "Now it's really there."
     end
 
+    # Agents never say "I checked the folder" in plain words. This one is from a free Nemotron, 2026-12-30.
+    @testset "A job on the computer with no tool behind the answer is checked, whatever the words" begin
+        made_up = "Alright, file-hunter, I scoped out C:\\demo and here's what I found: 17. (Playful sigh. No files were harmed in the counting.)"
+        r = _turn([_says(made_up), _calls("list_files", Dict("path" => ".")), _says("Now I really counted.")], "How many files are in C:\\demo? Go and look.";
+            verdicts=[_verdict(false, "nothing was counted"), _verdict(true)])
+        @test occursin("nothing was counted", r.asked[min(2, end)]["messages"][end]["content"])
+        @test _last_text(r) == "Now I really counted."
+        @test isempty(_turn([_says("Four.")], "what's two and two").checks)
+    end
+
     @testset "With no tools, made-up work is taken back" begin
-        made_up = "Okay, I just checked. There are 13 files in the C:\\demo directory. Report delivered. 📊"
-        r = _turn([_says(made_up), _says("I can't look while tools are off.")], "how many files are in C:\\demo"; chat_mode=true)
+        made_up = "Alright, file-hunter, I scoped out C:\\demo and here's what I found: 17."
+        r = _turn([_says(made_up), _says("I can't look while tools are off.")], "How many files are in C:\\demo? Go and look.";
+            chat_mode=true, verdicts=[_verdict(false, "nothing was counted"), _verdict(true)])
         @test length(r.asked) == 2
         @test occursin("nothing was done or looked up", r.asked[end]["messages"][end]["content"])
         @test _last_text(r) == "I can't look while tools are off."
-        stuck = _turn([_says(made_up)], "how many files are in C:\\demo"; chat_mode=true)
+        @test !isempty(r.checks) && occursin("NO TOOLS RIGHT NOW", r.checks[1]["messages"][2]["content"])
+
+        stuck = _turn([_says(made_up)], "How many files are in C:\\demo? Go and look."; chat_mode=true, verdicts=[_verdict(false, "nothing was counted")])
         @test length(stuck.asked) == 2
         @test occursin("Nothing ran in this reply", _last_text(stuck))
-        @test length(_turn([_says("I made you a poem about rain.")], "cheer me up"; chat_mode=true).asked) == 1
+
+        fine = _turn([_says("A folder holds files.")], "what's the difference between a file and a folder"; chat_mode=true)
+        @test length(fine.asked) == 1 && _last_text(fine) == "A folder holds files."
+        @test isempty(_turn([_says("I made you a poem about rain.")], "cheer me up"; chat_mode=true).checks)
     end
 
     # Every message to Mistral's newest models failed on this until 2026-12-30.
