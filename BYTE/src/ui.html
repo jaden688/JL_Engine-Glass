@@ -910,7 +910,7 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
 #chat-header{right:14px;top:12px;z-index:61}
 
 /* talk */
-#chat{padding:16px 20px 12px;mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent);-webkit-mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent)}
+#chat{position:relative;padding:16px 20px 12px;mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent);-webkit-mask:linear-gradient(transparent,#000 18px calc(100% - 18px),transparent)}
 #chat>*{animation:arrive .65s var(--glide)}
 @keyframes arrive{from{opacity:0;transform:translateY(22px) scale(.985);filter:blur(7px)}}
 #chat>.user{animation:fly .75s var(--spring)}
@@ -2549,7 +2549,7 @@ function _sayMore(text){
     if(_wk&&!_wk.querySelector('.work-log').firstChild){_wk.remove();_wk=null;}   // nothing to fold yet: the words take its place
     else if(_wk)_work('Writing');
     appendChat('<div class="msg spark"'+_voice()+'></div>');
-    _say=chat.lastElementChild;_say._raw='';_say._set=0;
+    _readFrom=_say=chat.lastElementChild;_say._raw='';_say._set=0;
   }
   _thoughtDone();
   const el=_say;el._raw+=text;
@@ -2577,12 +2577,12 @@ function _tuck(){
   if(!el.classList.contains('faked')&&_words(el._raw).length>600){_workDone();return;}
   if(el.dataset.agent){delete el.dataset.agent;window._lastVoice=null;}
   el.classList.replace('spark','say');
-  _workAdd(el);
+  _readFrom=null;_workAdd(el);
 }
 function _answer(text){
   const start=t=>_words(t).trim().slice(0,120);
   if(_say&&start(_say._raw)===start(text)){_say.innerHTML=_md(text);_say=null;_workDone(false,text);}
-  else{_tuck();_workDone(false,text);appendChat('<div class="msg spark"'+_voice()+'>'+_md(text)+'</div>');}
+  else{_tuck();_workDone(false,text);appendChat('<div class="msg spark"'+_voice()+'>'+_md(text)+'</div>');_readFrom=chat.lastElementChild;}
   _chatFollow();
 }
 function _notice(text,sentBack){
@@ -2609,14 +2609,14 @@ function _work(now){
     clearInterval(_wkTick);
     _wkTick=setInterval(()=>{if(_wk)_wk.querySelector('.work-more').textContent=_took(Date.now()-_wk._from);},1000);
   }
-  if(now)_wk.querySelector('.work-now').textContent=now;
+  if(now){_wk.querySelector('.work-now').textContent=now;_chatFollow();}
   return _wk;
 }
 function _workAdd(el){
   const log=_work().querySelector('.work-log'),low=log.scrollHeight-log.scrollTop-log.clientHeight<40;
   log.append(el);
   if(low)log.scrollTop=log.scrollHeight;
-  log.classList.toggle('over',log.scrollHeight>log.clientHeight+4);
+  log.classList.toggle('over',log.scrollHeight>log.clientHeight+12);
   _chatFollow();
 }
 function _workDone(stopped,answer=''){
@@ -4930,7 +4930,13 @@ chat.addEventListener('scroll',()=>{
   if(chat.scrollHeight-at-chat.clientHeight<60)_chatLow=true; else if(at<_chatWas-4)_chatLow=false;
   _chatWas=at;
 },{passive:true});
-function _chatFollow(){if(_chatLow)chat.scrollTop=chat.scrollHeight;}
+// Follow new words down, but stop once the reply's first line reaches the top, so it can be read from the start.
+let _readFrom=null;
+function _chatFollow(){
+  if(!_chatLow)return;
+  const low=chat.scrollHeight-chat.clientHeight,to=_readFrom&&_readFrom.isConnected?Math.min(low,_readFrom.offsetTop-14):low;
+  if(to>chat.scrollTop)chat.scrollTop=to;
+}
 function appendChat(html){const d=document.createElement('div');d.innerHTML=html;chat.appendChild(d.firstElementChild||d);_chatFollow();}
 function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function toggleChat(){
@@ -4951,7 +4957,7 @@ chatInput.addEventListener('keydown',e=>{
 function _sendChat(){
   if(_pendingCard&&!chatInput.value.trim()){_sendCardToEngine(_pendingCard);return;}
   if(chatInput.value.trim()||currentImgB64){
-    window._lastVoice=null;_chatLow=true;
+    window._lastVoice=null;_chatLow=true;_readFrom=null;
     const v=chatInput.value;
     let h='<div class="msg user">'+marked.parse(v||'[Image]');
     if(currentImgB64)h+='<img src="data:'+currentImgMime+';base64,'+currentImgB64+'" class="img-preview">';
