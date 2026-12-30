@@ -95,6 +95,12 @@ Move-Item $moved $stage
 Step 'Installer'
 $n = [regex]::Matches($Version, '\d+') | ForEach-Object Value
 $fileVersion = (@($n) + 0, 0, 0, 0)[0..3] -join '.'
-& $Iscc /Qp "/DAppVersion=$Version" "/DFileVersion=$fileVersion" "$PSScriptRoot\JL-Engine.iss"; Check 'Inno Setup'
+# A virus scanner can still have the new file open when Inno Setup goes to finish it, so give it another go.
+foreach ($try in 1..3) {
+    & $Iscc /Qp "/DAppVersion=$Version" "/DFileVersion=$fileVersion" "$PSScriptRoot\JL-Engine.iss"
+    if (!$LASTEXITCODE) { break }
+    Start-Sleep 5
+}
+Check 'Inno Setup'
 $out = Get-Item "$dist\JL-Engine-Setup-$Version.exe"
 Step ("DONE {0} ({1:N0} MB)" -f $out.FullName, ($out.Length / 1MB))
