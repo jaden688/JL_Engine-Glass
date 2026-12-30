@@ -23,12 +23,14 @@ engine_env() {
 }
 julia_run() { "$APP/runtime/bin/julia" --startup-file=no "--project=$APP" "$@"; }
 healthy() { "$PY" -I -c "import sys,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % sys.argv[1], timeout=2)" "$1" 2>/dev/null; }
+# A port the engine just left counts as taken for a minute unless it's asked for this way. It has to come back
+# on the same one after a restart or an update, or the open window never finds it again.
 free_port() { "$PY" -I -c "
 import socket
 for p in range(8081, 8181, 2):
     try:
         for q in (p, p + 1):
-            s = socket.socket(); s.bind(('127.0.0.1', q)); s.close()
+            s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', q)); s.close()
         print(p); break
     except OSError: pass"; }
 say() { command -v notify-send >/dev/null && notify-send "JL Engine" "$1"; echo "$1" >&2; }
