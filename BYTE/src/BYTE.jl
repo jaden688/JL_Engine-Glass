@@ -164,6 +164,10 @@ const  _generation_abort = Ref(false)   # set true to break the agentic loop
 # Free models that answered in character and used tools when tested on 2026-12-28.
 const _FREE_BACKUPS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
 
+# A free model that goes quiet is as good as full, so it is passed over the same way.
+_gone_quiet(model, why) = why isa HTTP.Exceptions.TimeoutError && endswith(model, ":free") ?
+    Dict{String,Any}("error"=>Dict("code"=>429, "message"=>"It went quiet for $(why.readtimeout) seconds.")) : nothing
+
 # Real token streaming. Sends each piece to the UI as it arrives, then returns the
 # same shape as a non-streamed response so the agent loop does not change.
 function _ui_delta(ws, msg)
@@ -175,9 +179,12 @@ function _stream_chat(ws, url, headers, body, timeout_s)
     calls = Dict{Int,Dict{String,Any}}(); details = Any[]
     finish = nothing; usage = nothing; model = nothing; failure = nothing
     status = 0; raw_error = ""
+    heard = time()        # when the model last said something. HTTP's own limit counts the whole answer, however well it is going.
+    hung_up = false
 
     function take_line(line)
         startswith(line, "data:") || return      # blank lines and keep-alive comments
+        heard = time()
         piece = strip(line[6:end])
         (isempty(piece) || piece == "[DONE]") && return
         ev = JSON.parse(String(piece))
@@ -210,23 +217,42 @@ function _stream_chat(ws, url, headers, body, timeout_s)
         end
     end
 
-    HTTP.open("POST", url, headers; readtimeout=timeout_s, status_exception=false) do io
-        write(io, body); HTTP.closewrite(io)
-        status = Int(HTTP.startread(io).status)
-        if status != 200
-            raw_error = String(read(io))
-            return
-        end
-        pending = UInt8[]
-        while !eof(io) && !_generation_abort[]
-            append!(pending, readavailable(io))
-            while (nl = findfirst(==(UInt8('\n')), pending)) !== nothing
-                line = String(pending[1:nl-1])
-                deleteat!(pending, 1:nl)
-                take_line(rstrip(line, '\r'))
+    try
+        HTTP.open("POST", url, headers; status_exception=false) do io
+            # Reading waits for the model, so it takes someone else to hang up when it goes quiet or Stop is pressed.
+            watch = Timer(0.25; interval=0.25) do _
+                hung_up && return
+                (_generation_abort[] || time() - heard > timeout_s) || return
+                hung_up = true
+                close(io.stream)
+            end
+            try
+                write(io, body); HTTP.closewrite(io)
+                status = Int(HTTP.startread(io).status)
+                if status != 200
+                    raw_error = String(read(io))
+                    return
+                end
+                pending = UInt8[]
+                while !eof(io) && !_generation_abort[]
+                    append!(pending, readavailable(io))
+                    while (nl = findfirst(==(UInt8('\n')), pending)) !== nothing
+                        line = String(pending[1:nl-1])
+                        deleteat!(pending, 1:nl)
+                        take_line(rstrip(line, '\r'))
+                    end
+                end
+                # HTTP waits for the rest of an answer nobody read, so Stop has to hang up too.
+                _generation_abort[] && (hung_up = true; close(io.stream))
+            finally
+                close(watch)
             end
         end
+    catch
+        hung_up || rethrow()
     end
+    hung_up && !_generation_abort[] && throw(HTTP.Exceptions.TimeoutError(timeout_s))
+    status == 0 && (status = 200)      # stopped before it began: an empty answer, not a failed one
     _ui_delta(ws, Dict("type"=>"spark_delta_end"))
 
     if status != 200
@@ -2173,7 +2199,9 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         end
 
         headers = ["Content-Type"=>"application/json", "Authorization"=>"Bearer $api_key"]
-        api_timeout_s = try parse(Int, get(ENV, "BYTE_API_TIMEOUT_S", "120")) catch; 120 end
+        # How long the model may go quiet. One on the user's own computer has to load and read everything first.
+        patience = provider == "ollama" ? 600 : 120
+        api_timeout_s = try parse(Int, get(ENV, "BYTE_API_TIMEOUT_S", "")) catch; patience end
         _backend_last_request_model[] = turn_model
         _backend_last_request_provider[] = provider
         _backend_last_request_status[] = "sent"
@@ -2189,7 +2217,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             _stream_chat(ws, api_url, headers, wire_body, api_timeout_s)
         catch transport_error
             audit_api_error(audit_tag, transport_error)
-            rethrow()
+            quiet = _gone_quiet(served_model, transport_error)
+            quiet === nothing && rethrow()
+            busy_tries = 1       # no point asking the same one again
+            (429, quiet)
         end
         resp = (status=status,)
         raw_response = JSON.json(data)
@@ -2230,6 +2261,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         _record_token_usage(get(data, "usage", nothing), loop_iter)
 
         if !haskey(data,"choices") || isempty(data["choices"])
+            _generation_abort[] && continue       # stopped before it said anything, so nothing went wrong
             provider_error = get(data, "error", Dict{String,Any}())
             error_code = provider_error isa AbstractDict ? string(get(provider_error, "code", "unknown")) : "unknown"
             error_message = provider_error isa AbstractDict ? string(get(provider_error, "message", provider_error)) : string(provider_error)

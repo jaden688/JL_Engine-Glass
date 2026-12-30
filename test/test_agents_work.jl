@@ -294,4 +294,55 @@ end
         @test _last_text(r) == "It finished."
         @test length(r.history[end]["tools"]) == 9
     end
+
+    # Any answer over two minutes was cut off, even with words still arriving. A free model thinking hard hit it on 2026-12-30.
+    @testset "An answer is only given up on when the model goes quiet" begin
+        pieces = 0      # how many words the model sends, half a second apart. After that it only says it's still there.
+        server = HTTP.listen!("127.0.0.1", 18996; listenany=true, verbose=-1) do io
+            read(io)
+            HTTP.setheader(io, "Content-Type" => "text/event-stream"); HTTP.startwrite(io)
+            try
+                for n in 1:20
+                    n <= abs(pieces) ? write(io, "data: $(JSON.json(Dict("choices" => [Dict("delta" => Dict("content" => "$n "))])))\n\n") : write(io, ": still here\n\n")
+                    flush(io); n == pieces && return write(io, "data: [DONE]\n\n")
+                    sleep(0.5)
+                end
+            catch      # hung up on
+            end
+        end
+        ask(limit) = BYTE._stream_chat(nothing, "http://127.0.0.1:$(HTTP.port(server))/", Pair{String,String}[], "{}", limit)
+        try
+            pieces = 8
+            @test ask(2)[2]["choices"][1]["message"]["content"] == "1 2 3 4 5 6 7 8 "
+
+            pieces = -2
+            began = time()
+            quiet = try ask(2) catch e; e end
+            @test occursin("Timeout", string(quiet))
+            @test time() - began < 6
+
+            # Stop has to work on a model that has gone quiet, too.
+            began = time()
+            stopped = @async ask(60)
+            sleep(1.5); BYTE._generation_abort[] = true
+            @test fetch(stopped)[2]["choices"][1]["message"]["content"] == "1 2 "
+            @test time() - began < 5
+        finally
+            BYTE._generation_abort[] = false
+            close(server)
+        end
+    end
+
+    @testset "Stopping before the first word is not an error" begin
+        r = _turn((_, _) -> (BYTE._generation_abort[] = true; Dict("content" => nothing)), "hey")
+        @test any(m -> occursin("Aborted", m), r.sent)
+        @test !any(m -> occursin("ERROR", m), r.sent)
+    end
+
+    @testset "A free model that goes quiet is swapped for another" begin
+        note = BYTE._gone_quiet("z-ai/glm-5.3:free", HTTP.Exceptions.TimeoutError(120))
+        @test note["error"]["code"] == 429
+        @test BYTE._gone_quiet("deepseek/deepseek-v4-flash", HTTP.Exceptions.TimeoutError(120)) === nothing
+        @test BYTE._gone_quiet("z-ai/glm-5.3:free", ErrorException("something else")) === nothing
+    end
 end
