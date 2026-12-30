@@ -15,6 +15,7 @@ function ui_page(op_name::AbstractString, op_desc::AbstractString)
     return replace(
         read(joinpath(@__DIR__, "ui.html"), String),
         "__OPERATOR_NAME__" => op_name,
+        "__SHELL_NAME__" => _shell_name(),
         "__OPERATOR_DESC__" => first(string(op_desc), 300),
     )
 end
