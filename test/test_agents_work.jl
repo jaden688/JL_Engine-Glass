@@ -27,9 +27,9 @@ _tools_used(h) = [t["name"] for t in h["tools"]]
 
 """
 Run one real turn against a scripted model. `script` is the agent's replies in order, or a function of
-(step, request). `verdicts` is what the work check answers, in order.
+(step, request). `verdicts` is what the work check answers, in order. `before` is the chat so far.
 """
-function _turn(script, message; verdicts=[_verdict(true)])
+function _turn(script, message; verdicts=[_verdict(true)], before=Any[])
     asked, checks = Any[], Any[]
     server = HTTP.serve!("127.0.0.1", 18990; listenany=true, verbose=-1) do req
         body = JSON.parse(String(req.body))
@@ -42,7 +42,7 @@ function _turn(script, message; verdicts=[_verdict(true)])
     end
     db = withenv(() -> JLEngine._open_memory_db(_ENGINE_ROOT), "SPARKBYTE_STATE_DIR" => mktempdir())
     before_db, before_model = BYTE._state[:db], BYTE._current_model
-    history = Any[]
+    history = copy(before)
     try
         BYTE._state[:db] = db
         BYTE._set_backend_model!("ollama:fake")
@@ -149,6 +149,36 @@ end
         r = _turn([_calls("get_os_info"), _says("I think that's it.")], "connect yourself"; verdicts=[_verdict(false, "never connected")])
         @test length(r.asked) == 3
         @test occursin("Not finished: never connected", _last_text(r))
+    end
+
+    @testset "The check judges the newest message, not jobs already answered" begin
+        earlier = Any[Dict("role" => "user", "parts" => [Dict("text" => "list the data folder")]),
+            Dict("role" => "model", "agent" => "SparkByte", "tools" => Any[], "parts" => [Dict("text" => "There are 16 things in it.")])]
+        r = _turn([_calls("get_os_info"), _says("It still works.")], "does your tool still work"; before=earlier)
+        rules, sent = r.checks[1]["messages"][1]["content"], r.checks[1]["messages"][2]["content"]
+        @test occursin("already been answered", rules)
+        @test occursin("CHECK THIS ONE", sent)
+        old, new = split(sent * "CHECK THIS ONE", "CHECK THIS ONE"; limit=2)
+        @test occursin("list the data folder", old) && occursin("There are 16 things in it.", old)
+        @test occursin("does your tool still work", new) && !occursin("list the data folder", new)
+    end
+
+    @testset "The check sees everything the agent said this turn" begin
+        r = _turn([_calls("get_os_info"), _says("First half: it's Windows."), _calls("list_files", Dict("path" => ".")), _says("Second half: 12 files.")],
+            "what am I running, and how many files"; verdicts=[_verdict(false, "no file count"), _verdict(true)])
+        sent = r.checks[2]["messages"][2]["content"]
+        @test occursin("First half", sent) && occursin("Second half", sent)
+        @test _last_text(r) == "Second half: 12 files."
+    end
+
+    @testset "A check that is never happy can't keep an agent going forever" begin
+        file = tempname()   # every round really does bring back something new
+        r = _turn(function (n, _)
+                write(file, "try $n")
+                isodd(n) ? _calls("read_file", Dict("path" => file)) : _says("Here you go, try $n.")
+            end, "read it"; verdicts=[_verdict(false, "not good enough")])
+        @test length(r.checks) <= 5
+        @test occursin("Not finished: not good enough", _last_text(r))
     end
 
     @testset "A check that answers nonsense never blocks the reply" begin
