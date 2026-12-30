@@ -161,8 +161,54 @@ global _current_gear  = "LITE_REASONING"
 global _active_modes  = ["SASS", "HUMAN", "BINDING"]
 const  _generation_abort = Ref(false)   # set true to break the agentic loop
 
-# Free models that answered in character and used tools when tested on 2026-12-28.
-const _FREE_BACKUPS = ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
+# The models on offer: what OpenRouter has for this key and what Ollama has on this computer. Only ones that can do
+# an agent's job get in (see _does_the_job), and one that fails in use is taken out.
+const _MODELS = Ref(Dict{String,Any}[])
+const _DEAD = Dict{String,Float64}()          # model => when it last turned out not to be there
+const _NO_TOOLS_SEEN = Set{String}()          # models that turned tools down since the engine started
+_worth_offering(id) = !(id in _NO_TOOLS_SEEN) && time() - get(_DEAD, id, 0.0) > 3600
+function _model_list()
+    jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
+    from_ollama = @async jl.fetch_model_catalog(jl.OllamaBackend(Dict{String,Any}("base_url"=>_ollama_base())))
+    found = [(m.id, m) for m in jl.fetch_model_catalog(jl.get_backend("openrouter"))]
+    append!(found, [("ollama:" * m.id, m) for m in fetch(from_ollama)])
+    return _MODELS[] = [Dict{String,Any}("id"=>id, "name"=>m.name, "provider"=>m.provider, "context_length"=>m.context_length,
+        "prompt_cost"=>m.prompt_cost_per_m, "completion_cost"=>m.completion_cost_per_m, "supports_streaming"=>m.supports_streaming,
+        "supports_tools"=>m.supports_tools, "supports_vision"=>m.supports_vision, "supports_reasoning"=>m.supports_reasoning,
+        "description"=>m.description) for (id, m) in found if _worth_offering(id)]
+end
+# Why a model can't be picked, or "" when it can. The page only offers ones that work, but a name can be typed in too.
+function _cant_pick(model::AbstractString, look_again=_model_list, is_down=_is_down)::String
+    there(list) = any(m -> m["id"] in (model, model * ":latest"), list)      # Ollama lets you leave off ":latest"
+    list = there(_MODELS[]) ? _MODELS[] : look_again()
+    isempty(list) && return ""      # nothing to go by, so the model gets to answer for itself
+    if startswith(model, "ollama:")
+        return there(list) ? "" : "Ollama doesn't have $(chopprefix(model, "ollama:")) on this computer, or it can't use tools."
+    end
+    is_down(model) && return "$model is down. Nobody has had an answer out of it for half an hour."
+    there(list) && return ""
+    return "$model can't do this job, or the name isn't right. Agents need a model that chats, uses tools and has room for 32,000 tokens."
+end
+function _is_down(model)
+    jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
+    return jl.is_down(jl.get_backend("openrouter"), model)
+end
+
+# Every role goes to the picked model. Settings can still give one of them another afterwards.
+function _pick_model!(model, source)
+    jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
+    old = string(_current_model)
+    for role in ("current_model", "brain_model", "tool_model", "reviewer_model")
+        jl.update_config!(role, model; source)
+    end
+    _set_backend_model!(model)
+    log_model_change(old, _current_model)
+    log_cognitive_api(_current_model, "switch", "Model changed from $old")
+end
+
+# Free models that did real jobs with their tools on 2026-12-30, best first. Used when the picked one is full or gone.
+const _FREE_BACKUPS = ["z-ai/glm-5.3:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"]
+_free_standins() = filter(id -> _worth_offering(id) && (isempty(_MODELS[]) || any(m -> m["id"] == id, _MODELS[])), _FREE_BACKUPS)
 
 # A free model that goes quiet is as good as full, so it is passed over the same way.
 _gone_quiet(model, why) = why isa HTTP.Exceptions.TimeoutError && endswith(model, ":free") ?
@@ -183,11 +229,13 @@ function _stream_chat(ws, url, headers, body, timeout_s)
     hung_up = false
 
     function take_line(line)
-        startswith(line, "data:") || return      # blank lines and keep-alive comments
+        ollama = startswith(line, "{")            # Ollama sends its pieces bare, everyone else after "data:"
+        ollama || startswith(line, "data:") || return      # blank lines and keep-alive comments
         heard = time()
-        piece = strip(line[6:end])
+        piece = ollama ? line : strip(line[6:end])
         (isempty(piece) || piece == "[DONE]") && return
         ev = JSON.parse(String(piece))
+        ollama && (ev = _ollama_piece(ev, length(calls)))
         haskey(ev, "error") && (failure = ev["error"])
         u = get(ev, "usage", nothing); u === nothing || (usage = u)
         m = get(ev, "model", nothing); m === nothing || (model = m)
@@ -218,7 +266,7 @@ function _stream_chat(ws, url, headers, body, timeout_s)
     end
 
     try
-        HTTP.open("POST", url, headers; status_exception=false) do io
+        HTTP.open("POST", url, headers; status_exception=false, decompress=false) do io    # squeezed answers come back as noise
             # Reading waits for the model, so it takes someone else to hang up when it goes quiet or Stop is pressed.
             watch = Timer(0.25; interval=0.25) do _
                 hung_up && return
@@ -271,6 +319,25 @@ function _stream_chat(ws, url, headers, body, timeout_s)
     # An empty stream is a failed reply, not an empty message.
     (isempty(text) && isempty(calls) && isempty(thought)) && (data["choices"] = Any[])
     return status, data
+end
+
+# Why there is no answer, and what to do about it.
+function _what_went_wrong(code, provider, model, said)
+    code == "nothing" && return "**$model sent back nothing, twice in a row.** Send it again, or pick another model."
+    code == "length" && return "**$model used up its whole answer on thinking.** Ask for something smaller, or pick another model."
+    code == "401" && provider == "openrouter" && return "**OpenRouter won't take your key.** It says: $said Make a new one at https://openrouter.ai/keys and paste it into Settings."
+    code == "402" && return "**Not enough OpenRouter credit for this model.** Add some at https://openrouter.ai/settings/credits, or pick a model under Free in the model list."
+    code == "404" && return "**$model isn't there.** $said It's off the list for now, so pick another one."
+    code == "provider_unavailable" && return "ERROR: OpenRouter provider unavailable for model $model. $said Try a different model or retry later."
+    return "ERROR: No response from $provider for model $model. $said"
+end
+
+# No words and no tool call. One that ran out of room while thinking doesn't count: a second go would end the same.
+function _blank(data)
+    choices = get(data, "choices", [])
+    isempty(choices) && return true
+    m = choices[1]["message"]
+    return get(choices[1], "finish_reason", "") != "length" && !haskey(m, "tool_calls") && isempty(something(get(m, "content", nothing), ""))
 end
 
 # Live per-model parameter support from OpenRouter's catalog, refreshed hourly.
@@ -458,7 +525,6 @@ function _announce_agent!(engine)
     _broadcast(_build_mind_graph(engine))
 end
 
-const _NO_TOOLS_SEEN = Set{String}()    # models that turned tools down since the engine started
 # Which part of a message a model turned down, when it says so. Some refuse everything over one setting.
 function _refused_part(problem, payload)
     problem === nothing && return nothing
@@ -473,7 +539,7 @@ end
 function _no_tools_because(chat_mode, model::AbstractString)::String
     chat_mode && return "the user has tools switched off, and the \"Just talking\" button at the top turns them back on"
     model in _NO_TOOLS_SEEN || !(startswith(model, "ollama:") || _or_supports(model, "tools")) || return ""
-    return "$model can't use tools, and the ones marked 🛠 in the model list can"
+    return "$model can't use tools, and every model in the list can"
 end
 
 # Confirmation flag and pending store
@@ -803,11 +869,58 @@ function _webula_project_state(ws, engine_root::String)
 end
 
 
-function _ollama_openai_endpoint()
-    explicit = strip(get(ENV, "OLLAMA_OPENAI_ENDPOINT", ""))
-    !isempty(explicit) && return explicit
-    base = rstrip(strip(get(ENV, "OLLAMA_BASE_URL", "http://localhost:11434")), '/')
-    return "$base/v1/chat/completions"
+# Ollama gives a model 4,096 tokens of room unless it's told otherwise, and only its own kind of request can tell it.
+# What an agent is told takes over twice that. In the usual kind of request Ollama threw away all but the last 2,000,
+# so the agent had no name and no tools. Seen with a real one on 2026-12-30.
+const _OLLAMA_ROOM = 32_768
+function _ollama_base()
+    base = strip(get(ENV, "OLLAMA_BASE_URL", ""))
+    return isempty(base) ? "http://127.0.0.1:11434" : String(rstrip(base, '/'))
+end
+# Something that talks like OpenAI can take Ollama's place, such as LM Studio.
+function _ollama_endpoint()
+    other = rstrip(strip(get(ENV, "OLLAMA_OPENAI_ENDPOINT", "")), '/')
+    isempty(other) && return _ollama_base() * "/api/chat"
+    return endswith(other, "/chat/completions") ? String(other) : other * "/chat/completions"
+end
+_wire(url, asked) = endswith(url, "/api/chat") ? _ollama_body(asked) : asked
+function _ollama_body(asked)
+    names = Dict{String,String}()       # which tool each answer belongs to
+    messages = map(asked["messages"]) do m
+        said = something(get(m, "content", nothing), "")
+        out = Dict{String,Any}("role"=>m["role"], "content"=>said)
+        if said isa AbstractVector
+            out["content"] = join([p["text"] for p in said if p["type"] == "text"], "\n")
+            out["images"] = [last(split(p["image_url"]["url"], ',')) for p in said if p["type"] == "image_url"]
+        end
+        haskey(m, "reasoning") && (out["thinking"] = m["reasoning"])
+        haskey(m, "tool_calls") && (out["tool_calls"] = map(m["tool_calls"]) do c
+            f = c["function"]
+            names[c["id"]] = f["name"]
+            given = f["arguments"] isa AbstractString ? (try JSON.parse(f["arguments"]) catch; nothing end) : f["arguments"]
+            Dict("function"=>Dict("name"=>f["name"], "arguments"=>something(given, Dict())))
+        end)
+        m["role"] == "tool" && (out["tool_name"] = get(names, get(m, "tool_call_id", ""), ""))
+        return out
+    end
+    room = max(_OLLAMA_ROOM, something(tryparse(Int, get(ENV, "OLLAMA_CONTEXT_LENGTH", "")), 0))
+    options = Dict{String,Any}("num_ctx"=>room)
+    foreach(k -> haskey(asked, k) && (options[k] = asked[k]), ("temperature", "top_p"))
+    body = Dict{String,Any}("model"=>asked["model"], "messages"=>messages, "stream"=>true, "options"=>options)
+    haskey(asked, "tools") && (body["tools"] = asked["tools"])
+    return body
+end
+# A piece of Ollama's answer, put the way everyone else says it. `n` is how many tool calls came before it.
+function _ollama_piece(d, n)
+    haskey(d, "error") && return Dict("error"=>Dict("message"=>string(d["error"])))
+    m, over = something(get(d, "message", nothing), Dict()), get(d, "done", false) === true
+    calls = [Dict("index"=>n + i, "id"=>"call_$(n + i)", "function"=>Dict("name"=>c["function"]["name"], "arguments"=>JSON.json(c["function"]["arguments"])))
+        for (i, c) in enumerate(something(get(m, "tool_calls", nothing), []))]
+    seen, wrote = [something(get(d, k, nothing), 0) for k in ("prompt_eval_count", "eval_count")]
+    return Dict("model"=>get(d, "model", nothing),
+        "usage"=>over ? Dict("prompt_tokens"=>seen, "completion_tokens"=>wrote, "total_tokens"=>seen + wrote) : nothing,
+        "choices"=>[Dict("finish_reason"=>over ? something(get(d, "done_reason", nothing), "stop") : nothing,
+            "delta"=>Dict("content"=>get(m, "content", nothing), "reasoning"=>get(m, "thinking", nothing), "tool_calls"=>calls))])
 end
 
 # Send tool start + done messages to UI with result preview and elapsed time.
@@ -1115,6 +1228,8 @@ function _save_env_vars!(updates::AbstractDict; root::String=_engine_project_roo
             @warn "Failed writing .env file" exception=(e, catch_backtrace())
         end
     end
+    # Another key or another address can mean other models.
+    any(k -> k in saved, ("OPENROUTER_API_KEY", "OLLAMA_BASE_URL")) && _broadcast(Dict("type"=>"models_changed"))
     return saved
 end
 
@@ -1731,23 +1846,19 @@ function process_message(ws, raw_msg::String, history::Vector, engine)
                 "model"=>old))
             return
         end
-        # Main selector is a deliberate "set all model roles" control.
-        # Keep component-specific overrides available through Settings afterward.
-        roles = ("current_model", "brain_model", "tool_model", "reviewer_model")
-        _jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
+        why = requested == old ? "" : _cant_pick(strip(requested))
+        if !isempty(why)
+            _ws_send(ws, Dict("type"=>"backend_error", "text"=>"$why You're still on $old.", "model"=>old))
+            return
+        end
         try
-            for role in roles
-                _jl.update_config!(role, requested; source="main_ui_model_selector")
-            end
+            _pick_model!(requested, "main_ui_model_selector")
         catch e
             _ws_send(ws, Dict("type"=>"backend_error",
                 "text"=>"Could not persist all model roles: $(first(sprint(showerror,e),180)). Inspect Settings before retrying.",
                 "model"=>old))
             return
         end
-        _set_backend_model!(requested)
-        log_model_change(old, _current_model)
-        log_cognitive_api(_current_model, "switch", "Model changed from $old")
         log_ws_message_out(_backend_state_payload())
         return
     elseif p["type"] == "backend_get"
@@ -1995,7 +2106,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             "uses_gemini_api" => false,
         ),
         "ollama" => Dict(
-            "endpoint"        => _ollama_openai_endpoint(),
+            "endpoint"        => _ollama_endpoint(),
             "env_key"         => "",                          # no key needed
             "supports_tools"  => true,
             "supports_top_p"  => true,
@@ -2054,6 +2165,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
     served_model = turn_model
     busy_tries = 0
     tried_models = Set{String}([turn_model])
+    blanks = 0            # answers in a row with nothing in them
     refused = Set{String}()                # settings this model turned down, left out for the rest of the turn
     turn_tools = Any[]
     fakes = 0                              # replies in a row that only acted the work out
@@ -2216,7 +2328,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             thinking === nothing || (payload["reasoning"] = thinking)
         end
         payload["stream"] = true
-        wire_body = JSON.json(payload)
+        wire_body = JSON.json(_wire(api_url, payload))
         audit_tag = audit_api_request(turn_model, provider, api_url, wire_body)
         status, data = try
             _stream_chat(ws, api_url, headers, wire_body, api_timeout_s)
@@ -2244,18 +2356,24 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             loop_iter -= 1
             continue
         end
-        if problem isa AbstractDict && string(get(problem, "code", status)) == "429" && endswith(served_model, ":free")
+        code = problem === nothing ? "" : string(something(problem isa AbstractDict ? get(problem, "code", nothing) : nothing, status))
+        if code == "404"
+            _DEAD[served_model] = time()
+            _broadcast(Dict("type"=>"models_changed"))
+        end
+        if endswith(served_model, ":free") && (code in ("404", "408", "429") || startswith(code, "5"))
             busy_tries += 1
-            if busy_tries == 1
+            if code == "429" && busy_tries == 1
                 sleep(2)
                 loop_iter -= 1
                 continue
             end
-            pick = findfirst(m -> !(m in tried_models), _FREE_BACKUPS)
+            pick = findfirst(m -> !(m in tried_models), _free_standins())
             if pick !== nothing
-                full, served_model = served_model, _FREE_BACKUPS[pick]
+                full, served_model = served_model, _free_standins()[pick]
                 push!(tried_models, served_model); busy_tries = 0
-                note = Dict("type"=>"tool", "text"=>"$(last(split(full, '/'))) is full right now, so $(last(split(served_model, '/'))) is taking this one.")
+                why = code == "404" ? "is gone" : code == "429" ? "is full right now" : "isn't answering right now"
+                note = Dict("type"=>"tool", "text"=>"$(last(split(full, '/'))) $why, so $(last(split(served_model, '/'))) is taking this one.")
                 _ws_send(ws, JSON.json(note)); log_ws_message_out(note)
                 loop_iter -= 1
                 continue
@@ -2265,10 +2383,19 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
         # 🎫 Token accounting — fold this call's usage into the session counter
         _record_token_usage(get(data, "usage", nothing), loop_iter)
 
+        # Models send back nothing now and then, small ones most. Asked again, they nearly always answer.
+        blanks = problem === nothing && _blank(data) ? blanks + 1 : 0
+        if blanks == 1 && !_generation_abort[]
+            isempty(turn_tools) || push!(oai_messages, Dict("role"=>"user", "content"=>
+                "[Engine note, not the user] Now answer the user, going by what your tools brought back. If the job isn't finished, carry on with it."))
+            loop_iter -= 1
+            continue
+        end
+
         if !haskey(data,"choices") || isempty(data["choices"])
             _generation_abort[] && continue       # stopped before it said anything, so nothing went wrong
             provider_error = get(data, "error", Dict{String,Any}())
-            error_code = provider_error isa AbstractDict ? string(get(provider_error, "code", "unknown")) : "unknown"
+            error_code = isempty(code) ? "unknown" : code
             error_message = provider_error isa AbstractDict ? string(get(provider_error, "message", provider_error)) : string(provider_error)
             if provider_error isa AbstractDict
                 # The useful part hides under metadata; "Provider returned error" tells nobody anything.
@@ -2276,13 +2403,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 raw = meta isa AbstractDict ? get(meta, "raw", nothing) : nothing
                 raw === nothing || (error_message = first(string(raw), 500))
             end
-            err_msg = if error_code == "402"
-                "**Not enough OpenRouter credit for this model.** Add some at https://openrouter.ai/settings/credits, or pick a model under Free in the model list."
-            elseif error_code == "provider_unavailable"
-                "ERROR: OpenRouter provider unavailable for model $actual_model. $error_message Try a different model or retry later."
-            else
-                "ERROR: No response from $provider for model $actual_model. $error_message"
-            end
+            err_msg = _what_went_wrong(problem === nothing ? "nothing" : error_code, provider, served_model, error_message)
             _backend_last_request_status[] = "failed"
             _broadcast(_backend_state_payload())
             _ws_send(ws, JSON.json(Dict("type"=>"spark","text"=>err_msg)))
@@ -2291,6 +2412,10 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             break
         end
 
+        # The picked model is gone and this one answered, so this one stays. It would fail on every message otherwise.
+        if haskey(_DEAD, turn_model) && served_model != turn_model && _current_model == turn_model
+            try _pick_model!(served_model, "picked_model_gone") catch e; @warn "Could not switch to the model that answered" exception=e end
+        end
         _backend_last_response_model[] = served_model
         _backend_last_reported_model[] = string(something(get(data, "model", nothing), ""))
         _backend_last_response_provider[] = provider
@@ -2419,7 +2544,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     check = Dict{String,Any}("model"=>actual_model, "messages"=>messages, "stream"=>true)
                     thinking = provider == "openrouter" && takes("reasoning") ? _or_thinking(actual_model, "medium") : nothing
                     thinking === nothing || (check["reasoning"] = thinking)
-                    check_body = JSON.json(check)
+                    check_body = JSON.json(_wire(api_url, check))
                     check_tag = audit_api_request(turn_model * " (work check)", provider, api_url, check_body)
                     check_status, check_data = _stream_chat(nothing, api_url, headers, check_body, api_timeout_s)
                     audit_api_response(check_tag, check_status, JSON.json(check_data))
@@ -2454,7 +2579,7 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
             log_api_response(_current_model, resp.status, ncodeunits(raw_response), loop_iter;
                 has_text=true, text_preview=reply_txt, finish_reason=finish_reason)
         else
-            err_msg = "ERROR: Empty response from $provider for model $(_current_model) (finish_reason=$(finish_reason)). Try a different model."
+            err_msg = _what_went_wrong(finish_reason == "length" ? "length" : "nothing", provider, served_model, "")
             _ws_send(ws, JSON.json(Dict("type"=>"spark","text"=>err_msg)))
             log_api_response(_current_model, resp.status, ncodeunits(raw_response), loop_iter; error=err_msg, finish_reason=finish_reason)
             log_cognitive_api(_current_model, "error", err_msg)
@@ -2482,6 +2607,8 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 "The $provider server returned an error.\n\n" *
                 "**Check:**\n- Is your API key correct?\n- Is the model name valid?\n- Do you have credits/quota?\n\n" *
                 "Details: $(first(_redact_sensitive_text(status_body), 500))"
+            elseif provider == "ollama" && e isa HTTP.Exceptions.ConnectError
+                "**Ollama isn't running.** Nothing answered at $(_ollama_base()). Start it and send that again, or pick another model."
             elseif e isa Base.IOError || occursin(r"timeout|timed out", lowercase(string(e)))
                 "⏱️ **Connection Timeout**\n\n" *
                 "Could not reach the $provider API server in time.\n\n" *
@@ -3298,56 +3425,16 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                 HTTP.setheader(stream, "Cache-Control"=>"public, max-age=86400")
                 HTTP.startwrite(stream)
                 write(stream, req.target == "/icon-192.png" ? UI_ICON_192 : UI_ICON_512)
-            elseif (req.method == "GET" && (req.target == "/api/models" || startswith(req.target, "/api/models?")))
+            elseif req.method in ("GET", "POST") && startswith(req.target, "/api/models")
+                # Refresh is someone asking to look again, so the ones that failed get another chance.
+                req.method == "POST" && (empty!(_DEAD); empty!(_NO_TOOLS_SEEN))
+                models = _model_list()
                 log_event("http_serve", Dict{String,Any}("path"=>req.target, "status"=>200))
-                _jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
-                backend = _jl.get_backend("openrouter")
-                models = _jl.fetch_model_catalog(backend)
-                models_data = [
-                    Dict{String,Any}(
-                        "id" => m.id,
-                        "name" => m.name,
-                        "provider" => m.provider,
-                        "context_length" => m.context_length,
-                        "prompt_cost" => m.prompt_cost_per_m,
-                        "completion_cost" => m.completion_cost_per_m,
-                        "supports_streaming" => m.supports_streaming,
-                        "supports_tools" => m.supports_tools,
-                        "supports_vision" => m.supports_vision,
-                        "supports_reasoning" => m.supports_reasoning,
-                        "description" => m.description,
-                    ) for m in models
-                ]
                 HTTP.setstatus(stream, 200)
                 HTTP.setheader(stream, "Content-Type"=>"application/json; charset=utf-8")
                 HTTP.setheader(stream, "Access-Control-Allow-Origin"=>"*")
                 HTTP.startwrite(stream)
-                write(stream, JSON.json(Dict("ok"=>true, "models"=>models_data, "count"=>length(models_data))))
-            elseif (req.method == "POST" && (req.target == "/api/models/refresh" || startswith(req.target, "/api/models/refresh?")))
-                log_event("http_serve", Dict{String,Any}("path"=>req.target, "status"=>200))
-                _jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
-                backend = _jl.get_backend("openrouter")
-                models = _jl.fetch_model_catalog(backend; force_refresh=true)
-                models_data = [
-                    Dict{String,Any}(
-                        "id" => m.id,
-                        "name" => m.name,
-                        "provider" => m.provider,
-                        "context_length" => m.context_length,
-                        "prompt_cost" => m.prompt_cost_per_m,
-                        "completion_cost" => m.completion_cost_per_m,
-                        "supports_streaming" => m.supports_streaming,
-                        "supports_tools" => m.supports_tools,
-                        "supports_vision" => m.supports_vision,
-                        "supports_reasoning" => m.supports_reasoning,
-                        "description" => m.description,
-                    ) for m in models
-                ]
-                HTTP.setstatus(stream, 200)
-                HTTP.setheader(stream, "Content-Type"=>"application/json; charset=utf-8")
-                HTTP.setheader(stream, "Access-Control-Allow-Origin"=>"*")
-                HTTP.startwrite(stream)
-                write(stream, JSON.json(Dict("ok"=>true, "models"=>models_data, "count"=>length(models_data), "refreshed"=>true)))
+                write(stream, JSON.json(Dict("ok"=>true, "models"=>models, "count"=>length(models))))
             elseif (req.method == "GET" && (req.target == "/api/config" || startswith(req.target, "/api/config?")))
                 log_event("http_serve", Dict{String,Any}("path"=>req.target, "status"=>200))
                 _jl = isdefined(Main, :JLEngine) ? Main.JLEngine : parentmodule(BYTE)
@@ -3371,6 +3458,10 @@ function serve(engine; host::String="127.0.0.1", port::Int=8081)
                     try
                         if k == "current_model" && !_valid_backend_model(v)
                             error("Invalid model ID; selected backend remains unchanged")
+                        end
+                        if k in ("current_model", "brain_model", "tool_model", "reviewer_model") && v isa AbstractString && v != get(_jl.get_config_dict(), k, "")
+                            why = _cant_pick(strip(v))
+                            isempty(why) || error(why)
                         end
                         _jl.update_config!(k, v; source="api")
                         if k == "current_model"

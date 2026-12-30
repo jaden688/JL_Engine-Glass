@@ -1471,7 +1471,6 @@ select option,select optgroup,#topbar select option,#topbar optgroup,#agent-sele
       </div>
       <!-- Legacy compatibility elements -->
       <select id="settings-model" style="display:none;"></select>
-      <input type="text" id="settings-custom-model-input" style="display:none;">
       <select id="settings-agent" style="display:none;"></select>
       <div class="sm-actions">
         <button type="button" class="sm-btn secondary" onclick="closeSettings()">Cancel</button>
@@ -2322,7 +2321,7 @@ function requestBackendSelection(model){
 function backendRejected(data){
  const model=data.model||_backendConfirmed?.model;
  if(_backendConfirmed)syncBackendState(_backendConfirmed);
- termPrint('✕ Model selection rejected: '+String(data.text||'unknown error'),'error');
+ _notice(String(data.text||'That model could not be picked.'));
  if($('backend-live')){$('backend-live').classList.add('failed');$('backend-live').title=String(data.text||'Model change rejected');}
  if(model)ensureModelValue($('model-select'),model);
 }
@@ -2356,6 +2355,7 @@ function connect(){
     else if(d.type==='backend_error'){
       backendRejected(d);
     }
+    else if(d.type==='models_changed'){ModelCatalogManager.fetchCatalog();}
     else if(d.type==='ui_update'){
       gearVal.textContent=d.gear;
       modeVal.textContent=d.modes.join(' · ');
@@ -4482,7 +4482,7 @@ window.ModelCatalogManager = {
     const groups = {};
     for (const m of this.models) {
       // Group by the vendor in the model id (anthropic/, openai/...); provider is "openrouter" for every catalog entry.
-      const vendor = (m.id.endsWith(':free') && !m.id.startsWith('scaledown/')) ? 'Free' : (m.id.includes('/') ? m.id.split('/')[0] : (m.provider || 'other'));
+      const vendor = m.provider === 'ollama' ? 'On this computer (Ollama)' : (m.id.endsWith(':free') && !m.id.startsWith('scaledown/')) ? 'Free' : (m.id.includes('/') ? m.id.split('/')[0] : (m.provider || 'other'));
       const vendorName = vendor.charAt(0).toUpperCase() + vendor.slice(1);
       if (!groups[vendorName]) groups[vendorName] = [];
       groups[vendorName].push(m);
@@ -4499,7 +4499,6 @@ window.ModelCatalogManager = {
         html += `<optgroup label="${vendor}">`;
         for (const m of list) {
           const badges = [];
-          if (m.supports_tools) badges.push('🛠');
           if (m.supports_vision) badges.push('👁');
           if (m.supports_reasoning) badges.push('🧠');
           const badgeStr = badges.length > 0 ? ` [${badges.join('')}]` : '';
@@ -4509,7 +4508,7 @@ window.ModelCatalogManager = {
         html += `</optgroup>`;
       }
 
-      html += '<optgroup label="Local (Ollama)">'+['llama3.3','llama3.2','mistral','deepseek-r1','qwen3','phi4'].map(m=>'<option value="ollama:'+m+'">'+m+'</option>').join('')+'</optgroup><optgroup label="Anything else"><option value="custom">Type a model ID…</option></optgroup>';
+      if (selId === 'model-select') html += '<optgroup label="Anything else"><option value="custom">Type a model ID…</option></optgroup>';
       sel.innerHTML = html;
 
       if (previousValue) {
@@ -5099,88 +5098,17 @@ modelSelect.onchange=e=>{
 };
 
 const customModelInput = document.getElementById('custom-model-input');
-function handleCustomModelApply(val) {
-  val = normalizeModelId(val);
-  if (!val || val === '') return;
-  const settingsModelEl = document.getElementById('settings-model');
-  
-  // See if option already exists
-  let exists = false;
-  for (let i = 0; i < modelSelect.options.length; i++) {
-    if (modelSelect.options[i].value === val) {
-      exists = true;
-      break;
-    }
-  }
-  
-  if (!exists) {
-    const opt = `<option value="${val}">${val}</option>`;
-    const orGroup = modelSelect.querySelector('optgroup[label*="OpenRouter"]');
-    const customOpt = orGroup ? orGroup.querySelector('option[value="custom"]') : null;
-    if (customOpt) customOpt.insertAdjacentHTML('beforebegin', opt);
-    else modelSelect.insertAdjacentHTML('beforeend', opt);
-    
-    if (settingsModelEl) {
-      const sOrGroup = settingsModelEl.querySelector('optgroup[label*="OpenRouter"]');
-      const sCustomOpt = sOrGroup ? sOrGroup.querySelector('option[value="custom"]') : null;
-      if (sCustomOpt) sCustomOpt.insertAdjacentHTML('beforebegin', opt);
-      else settingsModelEl.insertAdjacentHTML('beforeend', opt);
-    }
-  }
-  
-  modelSelect.value = val;
-  if (settingsModelEl) settingsModelEl.value = val;
-
-  requestBackendSelection(val);
-}
-
-customModelInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter') {
-    handleCustomModelApply(customModelInput.value.trim());
-    customModelInput.blur();
-  }
-});
-customModelInput.addEventListener('blur', e => {
-  if (customModelInput.value.trim() !== '') {
-    handleCustomModelApply(customModelInput.value.trim());
-  } else {
-    customModelInput.style.display = 'none';
-    modelSelect.selectedIndex = 0;
-  }
-});
-
-const settingsModelEl = document.getElementById('settings-model');
-const settingsCustomModelInput = document.getElementById('settings-custom-model-input');
-if (settingsModelEl) {
-  settingsModelEl.onchange=e=>{
-    if (e.target.value === 'custom') {
-      settingsCustomModelInput.style.display = 'inline-block';
-      settingsCustomModelInput.value = '';
-      settingsCustomModelInput.focus();
-    } else {
-      settingsCustomModelInput.style.display = 'none';
-      if (modelSelect.value !== e.target.value) {
-        modelSelect.value = e.target.value;
-        modelSelect.dispatchEvent(new Event('change'));
-      }
-    }
-  };
-  
-  settingsCustomModelInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
-      handleCustomModelApply(settingsCustomModelInput.value.trim());
-      settingsCustomModelInput.blur();
-    }
-  });
-  settingsCustomModelInput.addEventListener('blur', e => {
-    if (settingsCustomModelInput.value.trim() !== '') {
-      handleCustomModelApply(settingsCustomModelInput.value.trim());
-    } else {
-      settingsCustomModelInput.style.display = 'none';
-      settingsModelEl.selectedIndex = 0;
-    }
+// A typed name only shows up in the list once the engine has said it works.
+function typedModel(input,select){
+  const done=()=>{input.style.display='none';input.value='';};
+  input.addEventListener('keydown',e=>{if(e.key==='Enter')input.blur();if(e.key==='Escape'){input.value='';input.blur();}});
+  input.addEventListener('blur',()=>{
+    const name=input.value.trim();done();
+    if(_backendConfirmed)ensureModelValue(select,_backendConfirmed.model);
+    if(name)requestBackendSelection(name);
   });
 }
+typedModel(customModelInput,modelSelect);
 
 /* ====== SEARCH ====== */
 function toggleSearch(){
