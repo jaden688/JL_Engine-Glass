@@ -376,6 +376,10 @@ _stopped_to_ask(reply::AbstractString) = occursin(r"(?i)\b(want me to|should i|s
 const _DID = r"(?:\bI(?:['’]ve| have)?(?: just| already| also)*\s+|(?:^|[.!?:\n—–])[^\w\n]*(?:(?:just|already|all)\s+)?)(?:wrote|written|saved|created|made|built|ran|executed|checked|looked|scanned|counted|listed|searched|opened|visited|read|fetched|downloaded|installed|deleted|removed|moved|copied|renamed|updated|edited|changed|fixed|tested|started|launched)\b"i
 const _ON_THE_COMPUTER = r"\b[a-z]:\\|(?:^|[\s`\"'(])~?/[\w.-]+/|\b[\w-]+\.(?:txt|md|py|jl|js|json|csv|html?|pdf|docx?|xlsx?|png|jpe?g|log|exe|sh|bat|ps1)\b|\b(?:files?|folders?|director(?:y|ies)|desktop|script|command|terminal|browser|web ?site|web ?page|page)\b"i
 _claims_work(reply::AbstractString) = occursin(_DID, reply) && occursin(_ON_THE_COMPUTER, reply)
+# Asks for something only a tool can find out or do. Agents have a hundred ways to say they did it, so when no
+# tool ran, what was asked tells more than the answer.
+_needs_hands(asked::AbstractString) = occursin(_ON_THE_COMPUTER, asked) || occursin(
+    r"https?://|\b(?:scripts?|commands?|shell|web ?sites?|web ?pages?|drives?|disks?|computer|laptop|pc|install\w*|download\w*|programs?|process(?:es)?|apps?|tools?|search|look up|online|internet)\b"i, asked)
 
 const _CHECK_RULES = """
 You check an agent's work for the person who asked for it. Answer with JSON only: {"done": true or false, "missing": "one short sentence"}
@@ -387,13 +391,14 @@ done is true when the request is met, when it was only chat or a question and it
 Never ask for more than the user asked for."""
 # What is still missing from the job, or nothing when it is finished. A check that breaks never blocks the reply.
 # `before` is how the chat got here, `reply` is everything the user has been told since they asked.
-function _still_missing(ask_model, asked::AbstractString, work, reply::AbstractString; before::AbstractString="")
+function _still_missing(ask_model, asked::AbstractString, work, reply::AbstractString; before::AbstractString="", tools_off::Bool=false)
     try
         did = join(["- $(t["name"]) $(JSON.json(t["args"])) came back: $(t["result"])" for t in last(work, 15)], "\n")
         answer = ask_model(Any[
             Dict("role"=>"system", "content"=>_CHECK_RULES),
             Dict("role"=>"user", "content"=>(isempty(before) ? "" : "EARLIER, ALREADY ANSWERED:\n$before\n\n") *
                 "THE NEWEST MESSAGE, CHECK THIS ONE:\n$asked\n\nTOOLS THE AGENT RAN FOR IT:\n$(isempty(did) ? "none" : did)\n\n" *
+                (tools_off ? "THE AGENT HAS NO TOOLS RIGHT NOW. Saying plainly that it can't do this, and why, counts as done. Giving an answer as if it had looked or done it does not.\n\n" : "") *
                 "WHAT THE AGENT HAS TOLD THE USER:\n$(length(reply) > 9000 ? first(reply, 4500) * "\n[...]\n" * last(reply, 4500) : reply)")])
         found = match(r"\{.*\}"s, answer)
         found === nothing && return nothing
@@ -2405,20 +2410,12 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                     continue
                 end
                 reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
-            elseif !isempty(no_tools) && _claims_work(reply_txt)
-                if fakes < 1
-                    fakes += 1
-                    _send_back("You have no tools this turn, so nothing was done or looked up just now. If your reply says it was, write it again without that, and say plainly what you can't do right now and why. If it only talks about something from earlier in the chat, send it again as it was.",
-                        "$me has no tools right now but said the work was done. Sent back to set it straight."; faked=true)
-                    log_event("faked_work", Dict{String,Any}("agent"=>me, "loop_iter"=>Int(loop_iter)))
-                    continue
-                end
-                reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
-            elseif haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt) || _claims_work(reply_txt))
+            elseif isempty(no_tools) ? haskey(payload, "tools") && (!isempty(turn_tools) || _stopped_to_ask(reply_txt) || _claims_work(reply_txt) || _needs_hands(txt)) :
+                    _claims_work(reply_txt) || _needs_hands(txt)
                 _ui_delta(ws, Dict("type"=>"work_status", "text"=>"Checking the work"))
                 before = join([get(h, "role", "") == "user" ? "User: " * first(_turn_text(h), 500) : "Agent: " * last(_turn_text(h), 400)
                     for h in last(prior_history, 4)], "\n")
-                unfinished = _still_missing(txt, turn_tools, join(vcat(told, reply_txt), "\n\n"); before) do messages
+                unfinished = _still_missing(txt, turn_tools, join(vcat(told, reply_txt), "\n\n"); before, tools_off=!isempty(no_tools)) do messages
                     check = Dict{String,Any}("model"=>actual_model, "messages"=>messages, "stream"=>true)
                     thinking = provider == "openrouter" && takes("reasoning") ? _or_thinking(actual_model, "medium") : nothing
                     thinking === nothing || (check["reasoning"] = thinking)
@@ -2431,13 +2428,22 @@ ADVISORY: $(get(snapshot["advisory"], "msg", "None"))
                 end
                 if unfinished !== nothing
                     log_event("work_check", Dict{String,Any}("agent"=>me, "missing"=>unfinished, "loop_iter"=>Int(loop_iter)))
-                    if fresh_results > checked_at && sent_back < 4
+                    if !isempty(no_tools)
+                        sent_back += 1
+                        if sent_back == 1
+                            _send_back("You have no tools this turn, so nothing was done or looked up just now. Write your reply again without saying it was, and tell the user plainly what you can't do right now and why.",
+                                "$me has no tools right now but answered as if the work was done. Sent back to set it straight."; faked=true)
+                            continue
+                        end
+                        reply_txt *= "\n\n**Nothing ran in this reply. No tool was called, so don't trust any result in it.**"
+                    elseif fresh_results > checked_at && sent_back < 4
                         checked_at = fresh_results; sent_back += 1
                         _send_back("Your work was checked and it isn't finished: $unfinished Keep going until it really is. If only the user can supply what you need, say exactly what.",
-                            "Checked $me's work: not finished. $unfinished Going back in."; faked=isempty(turn_tools) && _claims_work(reply_txt))
+                            "Checked $me's work: not finished. $unfinished Going back in."; faked=isempty(turn_tools) && !_stopped_to_ask(reply_txt))
                         continue
+                    else
+                        reply_txt *= "\n\n**Not finished: $unfinished**"
                     end
-                    reply_txt *= "\n\n**Not finished: $unfinished**"
                 end
             end
             final_reply *= reply_txt
