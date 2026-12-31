@@ -263,7 +263,7 @@ Switch in chat: `/gear SparkByte` &nbsp;|&nbsp; Switch in code: `set_agent!(engi
 
 ---
 
-## Install on Windows (beta)
+## Install on Windows
 
 Run `JL-Engine-Setup-<version>.exe`. It brings its own Julia and Python, needs no admin rights, and leaves anything you already have installed alone. Chrome or Edge is needed for the window.
 
@@ -272,7 +272,17 @@ Run `JL-Engine-Setup-<version>.exe`. It brings its own Julia and Python, needs n
 - The engine lives in the tray by the clock. Right-click it to reopen the window, read the log or shut down.
 - Chats, browser logins and forged tools are kept in `%LOCALAPPDATA%\JL Engine`, so updates don't touch them.
 
-To build it yourself: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0-beta.3`
+To build it yourself: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -Version 0.2.0`
+
+## Install on Linux
+
+Unpack `JL-Engine-<version>-linux-x86_64.tar.gz` and run `./install.sh` inside it. It brings its own Julia and Python and needs no sudo. Chrome or Chromium is needed for the window.
+
+- It lands in your apps menu as JL Engine. Closing the window leaves it running, and `jl-engine --stop` shuts it down.
+- Everything is kept in `~/.local/share/jl-engine`, so updates don't touch your chats, keys and forged tools.
+- `./install.sh --uninstall` removes it, and asks before it deletes any of those.
+
+To build it yourself: `bash packaging/linux/build-linux.sh 0.2.0`
 
 ## Run from source
 
